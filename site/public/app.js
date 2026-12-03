@@ -1198,7 +1198,8 @@ zoom.addEventListener('pointermove', e => {
   flip.style.setProperty('--ry', `${(x - .5) * 24}deg`);
   flip.style.setProperty('--rx', `${(.5 - y) * 24}deg`);
 });
-zoom.addEventListener('click', e => { if (!e.target.closest('.flipcard, .rates-box')) zoom.hidden = true; });
+// Fermer seulement en touchant le fond : les boutons (Qui l'a ?, wishlist, cadenas…) gardent la fenêtre ouverte
+zoom.addEventListener('click', e => { if (!e.target.closest('.flipcard, .rates-box, .zoom-info')) zoom.hidden = true; });
 
 // ---------- Clics ----------
 let sellArmed = false;
