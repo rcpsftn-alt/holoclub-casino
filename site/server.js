@@ -265,7 +265,9 @@ db.exec(`
     ['theme_last', "TEXT NOT NULL DEFAULT ''"], ['streak_day', 'INTEGER NOT NULL DEFAULT 0'], ['streak_last', "TEXT NOT NULL DEFAULT ''"],
     // Étiquette de modération affichée sur le profil (ex. TRICHEUR), et boosters ajoutés au compteur affiché
     // (ex. ceux annulés après une triche : le profil montre packs_bonus + les boosters réellement ouverts)
-    ['badge', "TEXT NOT NULL DEFAULT ''"], ['badge_note', "TEXT NOT NULL DEFAULT ''"], ['packs_bonus', 'INTEGER NOT NULL DEFAULT 0']]) {
+    ['badge', "TEXT NOT NULL DEFAULT ''"], ['badge_note', "TEXT NOT NULL DEFAULT ''"], ['packs_bonus', 'INTEGER NOT NULL DEFAULT 0'],
+    // Couleur de l'étiquette (#rrggbb) et personnalisation du profil par le joueur (JSON : bio, couleur, bannière, type, carte fétiche)
+    ['badge_color', "TEXT NOT NULL DEFAULT ''"], ['profile', "TEXT NOT NULL DEFAULT '{}'"]]) {
     if (!has('users', col)) db.exec(`ALTER TABLE users ADD COLUMN ${col} ${ddl}`);
   }
   if (has('users', 'packs_shown')) { // ancienne version : nombre fixe -> écart avec le vrai compteur
@@ -354,7 +356,8 @@ const q = {
                             (SELECT COALESCE(SUM(count), 0) FROM opens o WHERE o.user_id = u.id) AS packs_opened,
                             (SELECT MAX(created_at) FROM opens o WHERE o.user_id = u.id) AS last_open
                           FROM users u ORDER BY u.id`),
-  setBadge: db.prepare('UPDATE users SET badge = ?, badge_note = ? WHERE id = ?'),
+  setBadge: db.prepare('UPDATE users SET badge = ?, badge_note = ?, badge_color = ? WHERE id = ?'),
+  setProfile: db.prepare('UPDATE users SET profile = ? WHERE id = ?'),
   insertAdminLog: db.prepare('INSERT INTO admin_log (admin_id, user_id, pokepieces, free_packs, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
   adminLog: db.prepare(`SELECT l.*, a.name AS admin_name, u.name AS user_name FROM admin_log l
                         JOIN users a ON a.id = l.admin_id JOIN users u ON u.id = l.user_id ORDER BY l.id DESC LIMIT 50`),
@@ -757,6 +760,30 @@ function targetUser(req, url) {
   const u = q.userById.get(Number(id));
   if (!u) throw new HttpError(404, 'Joueur introuvable');
   return u;
+}
+
+// Personnalisation du profil (choix dans des listes fixes, sauf la bio)
+const PROFILE_COLORS = ['violet', 'bleu', 'cyan', 'vert', 'jaune', 'orange', 'rouge', 'rose', 'or', 'argent'];
+const PROFILE_BANNERS = ['aucune', 'holo', 'nuit', 'feu', 'ocean', 'foret', 'aurore', 'galaxie', 'or'];
+const PROFILE_TYPES = ['', 'Plante', 'Feu', 'Eau', 'Électrik', 'Psy', 'Combat', 'Ténèbres', 'Acier', 'Fée', 'Dragon',
+  'Normal', 'Glace', 'Poison', 'Sol', 'Vol', 'Insecte', 'Roche', 'Spectre'];
+const BADGE_COLOR = /^#[0-9a-f]{6}$/i;
+function profileOf(u) {
+  let p = {};
+  try { p = JSON.parse(u.profile || '{}') || {}; } catch {}
+  const fav = p.fav && CARD.get(p.fav) && (q.ownedOne.get(u.id, p.fav)?.qty || 0) > 0 ? cardOut(CARD.get(p.fav)) : null;
+  return {
+    bio: typeof p.bio === 'string' ? p.bio : '',
+    color: PROFILE_COLORS.includes(p.color) ? p.color : 'violet',
+    banner: PROFILE_BANNERS.includes(p.banner) ? p.banner : 'aucune',
+    type: PROFILE_TYPES.includes(p.type) ? p.type : '',
+    fav,
+  };
+}
+function saveProfile(u, patch) {
+  let p = {};
+  try { p = JSON.parse(u.profile || '{}') || {}; } catch {}
+  q.setProfile.run(JSON.stringify({ ...p, ...patch }), u.id);
 }
 
 // Vitrine : jusqu'à 6 cartes possédées, dans l'ordre choisi. Une carte qui n'est plus possédée disparaît.
@@ -1221,7 +1248,8 @@ const routes = {
     send(res, 200, {
       id: u.id, name: u.name, avatar: u.avatar, createdAt: u.created_at, isAdmin: ADMINS.has(u.discord_id), isMe: u.id === me.id,
       distinctCards: st.distinct_cards, totalCards: st.total_cards, packs: st.packs + u.packs_bonus, trades: st.trades,
-      badge: u.badge || null, badgeNote: u.badge_note || null,
+      badge: u.badge || null, badgeNote: u.badge_note || null, badgeColor: u.badge_color || null,
+      custom: profileOf(u),
       completion: st.distinct_cards / total, catalogSize: total,
       showcase: showcaseOf(u.id),
       wishlist: q.wishOf.all(u.id).slice(0, 30).map(r => CARD.get(r.card_id) && cardOut(CARD.get(r.card_id))).filter(Boolean),
@@ -1233,6 +1261,23 @@ const routes = {
     requireUser(req);
     send(res, 200, db.prepare(`SELECT u.id, u.name, u.avatar, COUNT(o.card_id) AS distinct_cards FROM users u
       LEFT JOIN owned o ON o.user_id = u.id GROUP BY u.id ORDER BY distinct_cards DESC, u.name`).all());
+  },
+
+  // Personnalisation de son propre profil
+  'POST /api/profile/custom': async (req, res) => {
+    const u = requireUser(req);
+    const body = await readJson(req);
+    const patch = {};
+    if ('bio' in body) patch.bio = String(body.bio || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 160);
+    if ('color' in body) { if (!PROFILE_COLORS.includes(body.color)) throw new HttpError(400, 'Couleur inconnue'); patch.color = body.color; }
+    if ('banner' in body) { if (!PROFILE_BANNERS.includes(body.banner)) throw new HttpError(400, 'Bannière inconnue'); patch.banner = body.banner; }
+    if ('type' in body) { if (!PROFILE_TYPES.includes(body.type)) throw new HttpError(400, 'Type inconnu'); patch.type = body.type; }
+    if ('fav' in body) {
+      if (body.fav && !(q.ownedOne.get(u.id, body.fav)?.qty > 0)) throw new HttpError(400, 'Tu ne possèdes pas cette carte');
+      patch.fav = body.fav || '';
+    }
+    saveProfile(u, patch);
+    send(res, 200, profileOf(q.userById.get(u.id)));
   },
 
   // Vitrine : ajoute ou retire une carte (on: true/false)
@@ -1320,7 +1365,7 @@ const routes = {
       id: u.id, name: u.name, avatar: u.avatar, discordId: u.discord_id, isAdmin: ADMINS.has(u.discord_id),
       pokepieces: u.pokepieces, ...freePacksOf(u), distinctCards: u.distinct_cards, totalCards: u.total_cards,
       packsOpened: u.packs_opened, lastOpen: u.last_open, createdAt: u.created_at,
-      badge: u.badge || '', badgeNote: u.badge_note || '',
+      badge: u.badge || '', badgeNote: u.badge_note || '', badgeColor: u.badge_color || '', bio: profileOf(u).bio,
     })));
   },
 
@@ -1332,9 +1377,20 @@ const routes = {
     if (!target) throw new HttpError(404, 'Joueur introuvable');
     const badge = String(body.badge || '').trim().slice(0, 20);
     const note = badge ? String(body.note || '').trim().slice(0, 200) : '';
-    q.setBadge.run(badge, note, target.id);
+    const color = badge && BADGE_COLOR.test(body.color || '') ? body.color.toLowerCase() : '';
+    q.setBadge.run(badge, note, color, target.id);
     q.insertAdminLog.run(admin.id, target.id, 0, 0, badge ? `étiquette : ${badge}` : 'étiquette retirée', Date.now());
-    send(res, 200, { badge, badgeNote: note });
+    send(res, 200, { badge, badgeNote: note, badgeColor: color });
+  },
+
+  // Efface la bio d'un joueur (modération)
+  'POST /api/admin/clear-bio': async (req, res) => {
+    const admin = requireAdmin(req);
+    const target = q.userById.get(Number((await readJson(req)).userId));
+    if (!target) throw new HttpError(404, 'Joueur introuvable');
+    saveProfile(target, { bio: '' });
+    q.insertAdminLog.run(admin.id, target.id, 0, 0, 'bio effacée', Date.now());
+    send(res, 200, { ok: true });
   },
 
   // Don (ou retrait) de Poképièces et de boosters gratuits à un joueur

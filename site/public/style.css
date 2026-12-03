@@ -733,3 +733,55 @@ a.avatar-btn { display: inline-flex; }
 .au-badge input { padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg2); color: var(--text); font: inherit; }
 .au-badge .au-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
 @media (max-width: 520px) { .au-badge form { grid-template-columns: 1fr; } }
+
+/* ---------- Étiquette : couleur au choix ---------- */
+.badge-flag { --fc: #e0213a; background: linear-gradient(135deg, var(--fc), color-mix(in srgb, var(--fc) 55%, #000));
+  border-color: color-mix(in srgb, var(--fc) 60%, #fff); box-shadow: 0 0 18px color-mix(in srgb, var(--fc) 50%, transparent); }
+.au-colors { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.swatch { width: 26px; height: 26px; border-radius: 50%; border: 2px solid #ffffff30; background: var(--sw); cursor: pointer; padding: 0; }
+.swatch.on { border-color: #fff; box-shadow: 0 0 0 2px var(--sw); }
+.swatch-custom { position: relative; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; border: 2px dashed #ffffff50; cursor: pointer; font-size: 13px; overflow: hidden; }
+.swatch-custom input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.badge-preview { margin-left: 6px; }
+.au-bio { margin: 8px 0 0; color: var(--muted); }
+
+/* ---------- Profil personnalisé ---------- */
+.profile-head { --pc: #8b5cf6; position: relative; padding: 16px; border-radius: 20px; border: 1px solid color-mix(in srgb, var(--pc) 45%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--pc) 22%, transparent), #ffffff05); }
+.profile-head .avatar.big { border-color: var(--pc); box-shadow: 0 0 22px color-mix(in srgb, var(--pc) 55%, transparent); }
+.profile-head h1 { text-shadow: 0 0 18px color-mix(in srgb, var(--pc) 45%, transparent); }
+.ph-info { flex: 1; min-width: 220px; }
+.ph-bio { margin: -4px 0 12px; max-width: 520px; padding: 8px 12px; border-left: 3px solid var(--pc); background: #00000025; border-radius: 0 10px 10px 0; font-style: italic; overflow-wrap: anywhere; }
+.ph-type { color: color-mix(in srgb, var(--pc) 60%, #fff); font-weight: 700; }
+.ph-fav { display: grid; gap: 6px; justify-items: center; width: 120px; padding: 0; background: none; border: 0; color: var(--text); cursor: pointer; font-size: 12px; font-weight: 700; }
+.ph-fav .card { width: 100%; box-shadow: 0 0 26px color-mix(in srgb, var(--pc) 60%, transparent); transform: rotate(3deg); transition: transform .2s; }
+.ph-fav:hover .card { transform: rotate(0) scale(1.04); }
+@media (max-width: 520px) { .ph-fav { width: 96px; margin: 0 auto; } }
+
+.pb-holo { background: linear-gradient(120deg, #ff7ad955, #7afcff55, #fff27a55, #b07aff55) !important; }
+.pb-nuit { background: linear-gradient(160deg, #0b1030, #1b2357 60%, #2c1b57) !important; }
+.pb-feu { background: linear-gradient(135deg, #ff3d1f77, #ffb13355 60%, #2a0d0d) !important; }
+.pb-ocean { background: linear-gradient(160deg, #0a4d8c88, #14b8c455 60%, #06182c) !important; }
+.pb-foret { background: linear-gradient(160deg, #1f6b3388, #86c23255 60%, #0c1f10) !important; }
+.pb-aurore { background: linear-gradient(120deg, #22d3a066, #6d5dfc66, #e83e9a55) !important; }
+.pb-galaxie { background: radial-gradient(circle at 20% 30%, #ffffff30 0 1px, transparent 2px), radial-gradient(circle at 70% 60%, #ffffff40 0 1px, transparent 2px),
+  radial-gradient(circle at 45% 80%, #ffffff30 0 1px, transparent 2px), linear-gradient(135deg, #1a0b3d, #3b1670 50%, #0b0d2a) !important; background-size: 90px 90px, 130px 130px, 70px 70px, auto !important; }
+.pb-or { background: linear-gradient(135deg, #d4a01766, #fff2b833 50%, #8a640a66) !important; }
+
+.ph-custom { margin: -6px 0 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; }
+.ph-custom summary { cursor: pointer; font-weight: 700; }
+.ph-custom form { display: grid; gap: 12px; margin-top: 12px; }
+.ph-custom label { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
+.ph-custom textarea, .ph-custom select { padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg2); color: var(--text); font: inherit; resize: vertical; }
+.ph-custom .pc-type { max-width: 240px; }
+.ph-custom fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.ph-custom legend { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+.swatch-r, .banner-r { display: inline-block !important; cursor: pointer; }
+.swatch-r input, .banner-r input { position: absolute; opacity: 0; pointer-events: none; }
+.swatch-r span { display: block; width: 30px; height: 30px; border-radius: 50%; background: var(--sw); border: 2px solid #ffffff30; }
+.swatch-r input:checked + span { border-color: #fff; box-shadow: 0 0 0 3px var(--sw); }
+.banner-r span { display: block; padding: 8px 12px; border-radius: 10px; border: 2px solid var(--line); background: var(--bg2); color: var(--text); font-size: 13px; font-weight: 700; }
+.banner-r input:checked + span { border-color: #fff; }
+.swatch-r input:focus-visible + span, .banner-r input:focus-visible + span { outline: 2px solid #fff; outline-offset: 2px; }
+.badge-note { --fc: #e0213a; background: color-mix(in srgb, var(--fc) 13%, transparent); border-color: color-mix(in srgb, var(--fc) 45%, transparent);
+  color: color-mix(in srgb, var(--fc) 35%, #fff); }

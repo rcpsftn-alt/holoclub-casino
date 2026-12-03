@@ -136,6 +136,15 @@ const DEFS = `<svg width="0" height="0" style="position:absolute"><defs>
   <symbol id="mark" viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="none" stroke="url(#holoStroke)" stroke-width="5"/><path d="M12 32h40" stroke="url(#holoStroke)" stroke-width="5"/><circle cx="32" cy="32" r="6" fill="#0b0d1a" stroke="url(#holoStroke)" stroke-width="4"/></symbol>
 </defs></svg>`;
 
+// Étiquette d'un profil, couleur choisie par l'admin (rouge par défaut)
+const BADGE_COLORS = ['#e0213a', '#ff7a1a', '#f5b700', '#22b455', '#14b8c4', '#2f6bff', '#8b5cf6', '#e83e9a', '#6b7280', '#111827'];
+const badgeHTML = (text, color, sm) => `<span class="badge-flag${sm ? ' sm' : ''}"${color ? ` style="--fc:${esc(color)}"` : ''}>${esc(text)}</span>`;
+// Personnalisation du profil (mêmes listes que le serveur)
+const PROFILE_COLORS = { violet: '#8b5cf6', bleu: '#2f6bff', cyan: '#14b8c4', vert: '#22b455', jaune: '#f5c400', orange: '#ff7a1a', rouge: '#e0213a', rose: '#e83e9a', or: '#d4a017', argent: '#a8b3c7' };
+const PROFILE_BANNERS = { aucune: 'Aucune', holo: 'Holo', nuit: 'Nuit', feu: 'Feu', ocean: 'Océan', foret: 'Forêt', aurore: 'Aurore', galaxie: 'Galaxie', or: 'Or' };
+const PROFILE_TYPES = ['Plante', 'Feu', 'Eau', 'Électrik', 'Psy', 'Combat', 'Ténèbres', 'Acier', 'Fée', 'Dragon', 'Normal', 'Glace', 'Poison', 'Sol', 'Vol', 'Insecte', 'Roche', 'Spectre'];
+const TYPE_EMOJI = { Plante: '🌿', Feu: '🔥', Eau: '💧', Électrik: '⚡', Psy: '🔮', Combat: '🥊', Ténèbres: '🌑', Acier: '⚙️', Fée: '🧚', Dragon: '🐉', Normal: '⚪', Glace: '❄️', Poison: '☠️', Sol: '⛰️', Vol: '🪶', Insecte: '🐛', Roche: '🪨', Spectre: '👻' };
+
 function avatarHTML(u, cls = 'avatar') {
   if (u.avatar) return `<img class="${cls}" src="${esc(u.avatar)}" alt="">`;
   return `<span class="${cls}" style="display:inline-grid;place-items:center;font-weight:900">${esc((u.name || '?')[0].toUpperCase())}</span>`;
@@ -632,7 +641,7 @@ function drawAdminUsers() {
     <article class="admin-user" data-user="${u.id}">
       <div class="au-top">
         ${avatarHTML(u)}
-        <div class="au-name"><b><a class="plink" href="#/profil/${u.id}">${esc(u.name)}</a></b>${u.isAdmin ? ' <span class="cls cls-UR">admin</span>' : ''}${u.badge ? ` <span class="badge-flag sm">${esc(u.badge)}</span>` : ''}
+        <div class="au-name"><b><a class="plink" href="#/profil/${u.id}">${esc(u.name)}</a></b>${u.isAdmin ? ' <span class="cls cls-UR">admin</span>' : ''}${u.badge ? ` ${badgeHTML(u.badge, u.badgeColor, true)}` : ''}
           <small>inscrit ${ago(u.createdAt)} · dernier booster ${ago(u.lastOpen)}</small></div>
       </div>
       <div class="au-stats">
@@ -656,6 +665,11 @@ function drawAdminUsers() {
         <form data-form="badge" data-user="${u.id}">
           <label>Étiquette<input name="badge" maxlength="20" placeholder="ex. TRICHEUR" value="${esc(u.badge)}"></label>
           <label class="au-reason">Explication (visible sur le profil)<input name="note" maxlength="200" placeholder="facultatif" value="${esc(u.badgeNote)}"></label>
+          <div class="au-colors"><span>Couleur</span>
+            ${BADGE_COLORS.map(c => `<button type="button" class="swatch${(u.badgeColor || '#e0213a') === c ? ' on' : ''}" style="--sw:${c}" data-action="badge-swatch" data-color="${c}" aria-label="${c}"></button>`).join('')}
+            <label class="swatch-custom" title="Autre couleur"><input type="color" name="color" value="${esc(u.badgeColor || '#e0213a')}">🎨</label>
+            <span class="badge-preview">${badgeHTML(u.badge || 'APERÇU', u.badgeColor || '#e0213a', true)}</span>
+          </div>
           <div class="au-actions">
             <button class="btn btn-holo">Enregistrer</button>
             <button type="button" class="chip" data-action="admin-badge-quick" data-user="${u.id}" data-badge="TRICHEUR">TRICHEUR</button>
@@ -663,6 +677,7 @@ function drawAdminUsers() {
           </div>
         </form>
       </details>
+      ${u.bio ? `<p class="au-bio small">Bio : « ${esc(u.bio)} » <button type="button" class="chip" data-action="admin-clear-bio" data-user="${u.id}">Effacer la bio</button></p>` : ''}
     </article>`).join('') || '<p class="empty">Aucun joueur.</p>';
 }
 
@@ -723,7 +738,7 @@ function collBanner() {
 
 // ---------- Profils ----------
 async function loadMyShowcase() {
-  try { const p = await api(`/api/profile?id=${state.me.id}`); state.myShowcase = p.showcase.map(c => c.id); } catch { state.myShowcase = []; }
+  try { const p = await api(`/api/profile?id=${state.me.id}`); state.myShowcase = p.showcase.map(c => c.id); state.myFav = p.custom.fav?.id || ''; } catch { state.myShowcase = []; }
 }
 
 async function viewProfile(id) {
@@ -731,16 +746,18 @@ async function viewProfile(id) {
   v.innerHTML = '<p class="empty">Chargement du profil…</p>';
   let p;
   try { p = await api(`/api/profile?id=${id}`); } catch (e) { v.innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
-  if (p.isMe) state.myShowcase = p.showcase.map(c => c.id);
-  state.profileCards = [...p.showcase, ...p.wishlist.map(c => ({ ...c, wished: true })), ...p.pulls].map(c => ({ ...c, mine: p.isMe && !c.wished }));
+  if (p.isMe) { state.myShowcase = p.showcase.map(c => c.id); state.myFav = p.custom.fav?.id || ''; }
+  const cu = p.custom;
+  state.profileCards = [...(cu.fav ? [cu.fav] : []), ...p.showcase, ...p.wishlist.map(c => ({ ...c, wished: true })), ...p.pulls].map(c => ({ ...c, mine: p.isMe && !c.wished }));
   const since = new Date(p.createdAt).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
   v.innerHTML = `
-    <section class="profile-head">
+    <section class="profile-head pb-${esc(cu.banner)}" style="--pc:${PROFILE_COLORS[cu.color] || PROFILE_COLORS.violet}">
       <div class="ph-avatar">${avatarHTML(p, 'avatar big')}</div>
       <div class="ph-info">
-        <h1>${esc(p.name)} ${p.isAdmin ? '<span class="cls cls-UR">admin</span>' : ''}${p.badge ? ` <span class="badge-flag">${esc(p.badge)}</span>` : ''}</h1>
-        <p class="sub">Membre depuis le ${since}</p>
-        ${p.badgeNote ? `<p class="badge-note">⚠️ ${esc(p.badgeNote)}</p>` : ''}
+        <h1>${esc(p.name)} ${p.isAdmin ? '<span class="cls cls-UR">admin</span>' : ''}${p.badge ? ` ${badgeHTML(p.badge, p.badgeColor)}` : ''}</h1>
+        <p class="sub">Membre depuis le ${since}${cu.type ? ` · <span class="ph-type">${TYPE_EMOJI[cu.type] || ''} Type ${esc(cu.type)}</span>` : ''}</p>
+        ${cu.bio ? `<p class="ph-bio">${esc(cu.bio)}</p>` : ''}
+        ${p.badgeNote ? `<p class="badge-note"${p.badgeColor ? ` style="--fc:${esc(p.badgeColor)}"` : ''}>⚠️ ${esc(p.badgeNote)}</p>` : ''}
         <div class="ph-actions">
           ${p.isMe ? '<a class="btn" href="#/echanges">⇄ Mes échanges</a><button class="btn" data-action="logout">Se déconnecter</button>'
             : `<a class="btn btn-holo" href="#/echange/${p.id}">⇄ Proposer un échange</a>`}
@@ -748,7 +765,22 @@ async function viewProfile(id) {
           <button class="btn" data-action="copy-link">🔗 Copier le lien</button>
         </div>
       </div>
+      ${cu.fav ? `<button class="ph-fav" data-action="zoom-profile" data-id="${esc(cu.fav.id)}" title="Carte fétiche">${cardHTML(cu.fav)}<span>💖 Carte fétiche</span></button>` : ''}
     </section>
+    ${p.isMe ? `<details class="ph-custom"><summary>🎨 Personnaliser mon profil</summary>
+      <form data-form="profile">
+        <label class="pc-bio">Bio <small class="muted bio-count">${cu.bio.length}/160</small>
+          <textarea name="bio" maxlength="160" rows="2" placeholder="Quelques mots sur toi, ta carte rêvée…">${esc(cu.bio)}</textarea></label>
+        <fieldset><legend>Couleur</legend>
+          ${Object.entries(PROFILE_COLORS).map(([k, c]) => `<label class="swatch-r" title="${k}"><input type="radio" name="pcolor" value="${k}" ${cu.color === k ? 'checked' : ''}><span style="--sw:${c}"></span></label>`).join('')}
+        </fieldset>
+        <fieldset><legend>Bannière</legend>
+          ${Object.entries(PROFILE_BANNERS).map(([k, l]) => `<label class="banner-r"><input type="radio" name="banner" value="${k}" ${cu.banner === k ? 'checked' : ''}><span class="pb-${k}">${l}</span></label>`).join('')}
+        </fieldset>
+        <label class="pc-type">Type préféré<select name="ptype"><option value="">Aucun</option>${PROFILE_TYPES.map(t => `<option ${cu.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        <p class="small muted">💖 Carte fétiche : ouvre une de tes cartes et touche « Choisir comme carte fétiche ».</p>
+        <button class="btn btn-holo">Enregistrer</button>
+      </form></details>` : ''}
     <div class="ph-stats">
       <div><b>${(p.completion * 100).toFixed(1).replace('.', ',')} %</b><span>${fmt(p.distinctCards)} / ${fmt(p.catalogSize)} cartes uniques</span></div>
       <div><b>${fmt(p.totalCards)}</b><span>cartes en tout</span></div>
@@ -1140,6 +1172,7 @@ function showZoom(c) {
     ${state.sets.some(s => s.id === c.setId) ? `<button class="btn btn-holo vitrine-btn" data-action="go-booster" data-set="${esc(c.setId)}">🎴 Ouvrir un booster ${esc(c.setName || '')}</button>` : ''}
     <div id="who-has"></div>
     ${!state.collUser && (c.qty > 0 || c.mine) ? `<button class="btn vitrine-btn" data-action="lock-toggle" data-id="${esc(c.id)}">${lockLabel(c.id)}</button>` : ''}
+    ${!state.collUser && (c.qty > 0 || c.mine) ? `<button class="btn vitrine-btn" data-action="fav-card" data-id="${esc(c.id)}">${state.myFav === c.id ? '💖 Retirer ma carte fétiche' : '💖 Choisir comme carte fétiche'}</button>` : ''}
     ${!state.collUser && (c.qty > 0 || c.mine) ? `<button class="btn vitrine-btn" data-action="showcase-toggle" data-id="${esc(c.id)}">${state.myShowcase?.includes(c.id) ? '✕ Retirer de ma vitrine' : '⭐ Mettre dans ma vitrine'}</button>` : ''}
     </div></div>`;
 }
@@ -1175,7 +1208,26 @@ document.addEventListener('click', async e => {
   if (a === 'open10') return openPack(el.dataset.set, true, 10);
   if (a === 'admin-badge-quick') {
     const f = el.closest('form');
-    return adminBadge(Number(el.dataset.user), el.dataset.badge, el.dataset.badge ? f.note.value : '');
+    return adminBadge(Number(el.dataset.user), el.dataset.badge, el.dataset.badge ? f.note.value : '', el.dataset.badge === 'TRICHEUR' ? '#e0213a' : f.color.value);
+  }
+  if (a === 'badge-swatch') {
+    const f = el.closest('form');
+    f.color.value = el.dataset.color;
+    return badgePreview(f);
+  }
+  if (a === 'admin-clear-bio') {
+    try { await api('/api/admin/clear-bio', { userId: Number(el.dataset.user) }); toast('Bio effacée'); loadAdminUsers(); } catch (err) { toast(err.message, true); }
+    return;
+  }
+  if (a === 'fav-card') {
+    const fav = state.myFav === el.dataset.id ? '' : el.dataset.id;
+    try {
+      const r = await api('/api/profile/custom', { fav });
+      state.myFav = r.fav?.id || '';
+      el.textContent = state.myFav === el.dataset.id ? '💖 Retirer ma carte fétiche' : '💖 Choisir comme carte fétiche';
+      toast(fav ? '💖 Carte fétiche mise sur ton profil' : 'Carte fétiche retirée');
+    } catch (err) { toast(err.message, true); }
+    return;
   }
   if (a === 'go-booster') {
     zoom.hidden = true;
@@ -1345,10 +1397,22 @@ document.addEventListener('keydown', e => {
   }
 });
 
-async function adminBadge(userId, badge, note) {
+function badgePreview(f) {
+  const color = f.color.value;
+  f.querySelectorAll('.swatch').forEach(b => b.classList.toggle('on', b.dataset.color === color));
+  f.querySelector('.badge-preview').innerHTML = badgeHTML(f.badge.value || 'APERÇU', color, true);
+}
+document.addEventListener('input', e => {
+  const f = e.target.closest('form[data-form="badge"]');
+  if (f && (e.target.name === 'color' || e.target.name === 'badge')) badgePreview(f);
+  const pf = e.target.closest('form[data-form="profile"]');
+  if (pf && e.target.name === 'bio') pf.querySelector('.bio-count').textContent = `${e.target.value.length}/160`;
+});
+
+async function adminBadge(userId, badge, note, color) {
   if (badge && !note) note = '';
   try {
-    await api('/api/admin/badge', { userId, badge, note });
+    await api('/api/admin/badge', { userId, badge, note, color });
     toast(badge ? `🏷️ Étiquette « ${badge} » posée` : 'Étiquette retirée');
     loadAdminUsers();
   } catch (err) { toast(err.message, true); }
@@ -1358,7 +1422,17 @@ document.addEventListener('submit', async e => {
   if (e.target.dataset.form === 'badge') {
     e.preventDefault();
     const f = e.target;
-    return adminBadge(Number(f.dataset.user), f.badge.value, f.note.value);
+    return adminBadge(Number(f.dataset.user), f.badge.value, f.note.value, f.color.value);
+  }
+  if (e.target.dataset.form === 'profile') {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      await api('/api/profile/custom', { bio: f.bio.value, color: f.pcolor.value, banner: f.banner.value, type: f.ptype.value });
+      toast('🎨 Profil mis à jour');
+      viewProfile(state.me.id);
+    } catch (err) { toast(err.message, true); }
+    return;
   }
   if (e.target.dataset.form === 'give') {
     e.preventDefault();
