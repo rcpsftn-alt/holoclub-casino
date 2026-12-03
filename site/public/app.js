@@ -714,8 +714,9 @@ async function viewProfile(id) {
     <section class="profile-head">
       <div class="ph-avatar">${avatarHTML(p, 'avatar big')}</div>
       <div class="ph-info">
-        <h1>${esc(p.name)} ${p.isAdmin ? '<span class="cls cls-UR">admin</span>' : ''}</h1>
+        <h1>${esc(p.name)} ${p.isAdmin ? '<span class="cls cls-UR">admin</span>' : ''}${p.badge ? ` <span class="badge-flag">${esc(p.badge)}</span>` : ''}</h1>
         <p class="sub">Membre depuis le ${since}</p>
+        ${p.badgeNote ? `<p class="badge-note">⚠️ ${esc(p.badgeNote)}</p>` : ''}
         <div class="ph-actions">
           ${p.isMe ? '<a class="btn" href="#/echanges">⇄ Mes échanges</a><button class="btn" data-action="logout">Se déconnecter</button>'
             : `<a class="btn btn-holo" href="#/echange/${p.id}">⇄ Proposer un échange</a>`}
@@ -727,7 +728,7 @@ async function viewProfile(id) {
     <div class="ph-stats">
       <div><b>${(p.completion * 100).toFixed(1).replace('.', ',')} %</b><span>${fmt(p.distinctCards)} / ${fmt(p.catalogSize)} cartes uniques</span></div>
       <div><b>${fmt(p.totalCards)}</b><span>cartes en tout</span></div>
-      <div><b>${fmt(p.packs)}</b><span>boosters ouverts</span></div>
+      <div class="${p.badge ? 'stat-flag' : ''}"><b>${fmt(p.packs)}</b><span>boosters ouverts</span></div>
       <div><b>${fmt(p.trades)}</b><span>échanges</span></div>
     </div>
     <h2>⭐ ${p.isMe ? 'Ma vitrine' : 'Sa vitrine'} <small class="muted">${p.showcase.length}/6</small></h2>

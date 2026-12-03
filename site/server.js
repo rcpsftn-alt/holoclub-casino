@@ -245,7 +245,9 @@ db.exec(`
              WHERE currency = 'pp' AND reason LIKE 'booster:%' ORDER BY id`);
   }
   for (const [col, ddl] of [['pity', 'INTEGER NOT NULL DEFAULT 0'], ['gold_packs', 'INTEGER NOT NULL DEFAULT 0'],
-    ['theme_last', "TEXT NOT NULL DEFAULT ''"], ['streak_day', 'INTEGER NOT NULL DEFAULT 0'], ['streak_last', "TEXT NOT NULL DEFAULT ''"]]) {
+    ['theme_last', "TEXT NOT NULL DEFAULT ''"], ['streak_day', 'INTEGER NOT NULL DEFAULT 0'], ['streak_last', "TEXT NOT NULL DEFAULT ''"],
+    // Étiquette de modération affichée sur le profil (ex. TRICHEUR) et nombre de boosters affiché à la place du vrai
+    ['badge', "TEXT NOT NULL DEFAULT ''"], ['badge_note', "TEXT NOT NULL DEFAULT ''"], ['packs_shown', 'INTEGER']]) {
     if (!has('users', col)) db.exec(`ALTER TABLE users ADD COLUMN ${col} ${ddl}`);
   }
   if (!has('users', 'free_packs')) {
@@ -1181,7 +1183,8 @@ const routes = {
     const total = CARD.size;
     send(res, 200, {
       id: u.id, name: u.name, avatar: u.avatar, createdAt: u.created_at, isAdmin: ADMINS.has(u.discord_id), isMe: u.id === me.id,
-      distinctCards: st.distinct_cards, totalCards: st.total_cards, packs: st.packs, trades: st.trades,
+      distinctCards: st.distinct_cards, totalCards: st.total_cards, packs: u.packs_shown ?? st.packs, trades: st.trades,
+      badge: u.badge || null, badgeNote: u.badge_note || null,
       completion: st.distinct_cards / total, catalogSize: total,
       showcase: showcaseOf(u.id),
       wishlist: q.wishOf.all(u.id).slice(0, 30).map(r => CARD.get(r.card_id) && cardOut(CARD.get(r.card_id))).filter(Boolean),

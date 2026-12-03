@@ -708,3 +708,12 @@ a.avatar-btn { display: inline-flex; }
 .binder-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: -4px 0 14px; }
 .cls-pick { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .cls-pick select { padding: 8px 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg2); color: var(--text); font: inherit; font-size: 14px; }
+
+/* ---------- Étiquette de modération (profil) ---------- */
+.badge-flag { display: inline-block; vertical-align: middle; margin-left: 6px; padding: 4px 12px; border-radius: 8px; font-size: 15px; font-weight: 900;
+  letter-spacing: .12em; color: #fff; background: linear-gradient(135deg, #e0213a, #8a0f1f); border: 2px solid #ff6b7d; box-shadow: 0 0 18px #ff2a4580;
+  transform: rotate(-3deg); animation: flag-pulse 1.6s ease-in-out infinite; }
+@keyframes flag-pulse { 50% { box-shadow: 0 0 30px #ff2a45cc; } }
+.badge-note { margin: 6px 0 0; padding: 8px 12px; border-radius: 10px; background: #e0213a1f; border: 1px solid #ff6b7d66; color: #ffb3bd; font-size: 14px; }
+.ph-stats .stat-flag { border-color: #ff6b7d88; background: linear-gradient(135deg, #e0213a2a, #ffffff05); }
+.ph-stats .stat-flag b { color: #ff6b7d; font-size: 1.6em; text-shadow: 0 0 16px #ff2a4580; }
