@@ -199,10 +199,14 @@ async function viewShop() {
     </div>
     <div id="sets" class="sets"></div>
     <h2>Dernières belles cartes</h2><div id="feed" class="feed"></div>`;
-  const [{ sets, convert, dailyPoke, mystery }, feed] = await Promise.all([api('/api/sets'), api('/api/feed')]);
+  const [{ sets, convert, dailyPoke, mystery, favorites }, feed] = await Promise.all([api('/api/sets'), api('/api/feed')]);
   state.feed = feed;
-  Object.assign(state, { sets, convert, dailyPoke, mystery });
-  state.shopSerie ||= sets[0]?.serie || 'all';
+  Object.assign(state, { sets, convert, dailyPoke, mystery, favs: new Set(favorites) });
+  // Lien « Ouvrir ce booster » depuis une carte : on affiche la série de l'extension
+  const go = state.goSet && sets.find(s => s.id === state.goSet);
+  if (go) { state.shopSerie = go.serie; state.shopSearch = ''; $('#shop-search').value = ''; }
+  if (state.shopSerie === 'fav' && !state.favs.size) state.shopSerie = null;
+  state.shopSerie ||= state.favs.size ? 'fav' : sets[0]?.serie || 'all';
   renderFree();
   renderDaily();
   renderConvert();
@@ -211,6 +215,11 @@ async function viewShop() {
   api('/api/theme').then(t => { state.theme = t; renderTheme(); }).catch(() => {});
   renderSets();
   renderMystery();
+  if (go) {
+    state.goSet = null;
+    const art = document.getElementById(`set-${go.id}`);
+    if (art) { art.scrollIntoView({ behavior: 'smooth', block: 'center' }); art.classList.add('set-flash'); setTimeout(() => art.classList.remove('set-flash'), 2600); }
+  }
   $('#shop-search').addEventListener('input', e => { state.shopSearch = e.target.value; renderSeries(); renderSets(); });
   $('#feed').innerHTML = feed.length
     ? feed.map((c, i) => `<button class="feed-item" data-action="zoom-feed" data-i="${i}">${cardHTML(c, { low: true })}<b>${esc(c.name)}</b>par <a href="#/profil/${c.byId}" class="plink">${esc(c.by)}</a></button>`).join('')
@@ -325,7 +334,8 @@ function renderSeries() {
   const el = $('#series');
   if (!el) return;
   if (state.shopSearch.trim()) { el.innerHTML = ''; return; }
-  el.innerHTML = seriesList().map(([id, name]) =>
+  const favs = state.favs?.size ? [['fav', `⭐ Favoris ${state.favs.size}`]] : [];
+  el.innerHTML = [...favs, ...seriesList()].map(([id, name]) =>
     `<button class="chip ${id === state.shopSerie ? 'active' : ''}" data-action="serie" data-serie="${esc(id)}">${esc(name)}</button>`).join('');
 }
 
@@ -335,9 +345,12 @@ function renderSets() {
   const q = state.shopSearch.trim().toLowerCase();
   const shown = q
     ? state.sets.filter(s => `${s.name} ${s.serieName}`.toLowerCase().includes(q))
+    : state.shopSerie === 'fav' ? state.sets.filter(s => state.favs.has(s.id))
     : state.sets.filter(s => s.serie === state.shopSerie);
   el.innerHTML = shown.map(s => `
-    <article class="set">
+    <article class="set" id="set-${esc(s.id)}">
+      <button class="fav-btn ${state.favs?.has(s.id) ? 'on' : ''}" data-action="fav-set" data-set="${esc(s.id)}"
+        title="${state.favs?.has(s.id) ? 'Retirer des favoris' : 'Mettre en favori'}" aria-label="Favori">${state.favs?.has(s.id) ? '★' : '☆'}</button>
       <div class="set-art">
         ${s.cover ? `<img class="cover" src="${esc(s.cover)}/low.webp" alt="" loading="lazy">` : ''}
         ${s.logo ? `<img class="set-logo" src="${esc(s.logo)}" alt="${esc(s.name)}" loading="lazy">` : `<div class="set-name-big">${esc(s.name)}</div>`}
@@ -1113,6 +1126,7 @@ function showZoom(c) {
       <button class="btn" data-action="wish-toggle" data-id="${esc(c.id)}">${state.myWish?.has(c.id) ? '💔 Retirer de ma wishlist' : '❤️ Ajouter à ma wishlist'}</button>
       <button class="btn" data-action="who-has" data-id="${esc(c.id)}">👥 Qui l'a ?</button>
     </div>
+    ${state.sets.some(s => s.id === c.setId) ? `<button class="btn btn-holo vitrine-btn" data-action="go-booster" data-set="${esc(c.setId)}">🎴 Ouvrir un booster ${esc(c.setName || '')}</button>` : ''}
     <div id="who-has"></div>
     ${!state.collUser && (c.qty > 0 || c.mine) ? `<button class="btn vitrine-btn" data-action="lock-toggle" data-id="${esc(c.id)}">${lockLabel(c.id)}</button>` : ''}
     ${!state.collUser && (c.qty > 0 || c.mine) ? `<button class="btn vitrine-btn" data-action="showcase-toggle" data-id="${esc(c.id)}">${state.myShowcase?.includes(c.id) ? '✕ Retirer de ma vitrine' : '⭐ Mettre dans ma vitrine'}</button>` : ''}
@@ -1148,6 +1162,24 @@ document.addEventListener('click', async e => {
   if (a === 'close-opening') return closeOpening();
   if (a === 'again') { const { setId, multi } = opening; ov.classList.remove('recap-mode'); return openPack(setId, state.me.freePacks > 0, multi ? 10 : 1); }
   if (a === 'open10') return openPack(el.dataset.set, true, 10);
+  if (a === 'go-booster') {
+    zoom.hidden = true;
+    state.goSet = el.dataset.set;
+    if (route() === 'boutique') return viewShop();
+    location.hash = '#/boutique';
+    return;
+  }
+  if (a === 'fav-set') {
+    const id = el.dataset.set, on = !state.favs?.has(id);
+    try {
+      const r = await api('/api/favorites', { setId: id, on });
+      state.favs = new Set(r.favorites);
+      if (!state.favs.size && state.shopSerie === 'fav') state.shopSerie = state.sets.find(s => s.id === id)?.serie;
+      toast(on ? '⭐ Ajouté à tes favoris' : 'Retiré de tes favoris');
+      renderSeries(); renderSets();
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
   if (a === 'serie') { state.shopSerie = el.dataset.serie; renderSeries(); return renderSets(); }
   if (a === 'rates') return showRates(el.dataset.set);
   if (a === 'admin-quick') return adminGive(Number(el.dataset.user), Number(el.dataset.pp || 0), Number(el.dataset.free || 0), '');

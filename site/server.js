@@ -211,6 +211,12 @@ db.exec(`
     created_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, card_id)
   );
+  CREATE TABLE IF NOT EXISTS fav_sets (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    set_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, set_id)
+  );
   CREATE TABLE IF NOT EXISTS locks (
     user_id INTEGER NOT NULL REFERENCES users(id),
     card_id TEXT NOT NULL,
@@ -287,6 +293,9 @@ const q = {
   feed: db.prepare(`SELECT p.card_id, p.created_at, u.name, u.id AS uid FROM pulls p JOIN users u ON u.id = p.user_id
                     ORDER BY p.id DESC LIMIT 20`),
   topCoins: db.prepare('SELECT id, name, avatar, discord_id, coins FROM users ORDER BY coins DESC LIMIT 10'),
+  favAdd: db.prepare('INSERT OR IGNORE INTO fav_sets (user_id, set_id, created_at) VALUES (?, ?, ?)'),
+  favDel: db.prepare('DELETE FROM fav_sets WHERE user_id = ? AND set_id = ?'),
+  favsOf: db.prepare('SELECT set_id FROM fav_sets WHERE user_id = ? ORDER BY created_at'),
   lockAdd: db.prepare('INSERT OR IGNORE INTO locks (user_id, card_id, created_at) VALUES (?, ?, ?)'),
   lockDel: db.prepare('DELETE FROM locks WHERE user_id = ? AND card_id = ?'),
   locksOf: db.prepare('SELECT card_id FROM locks WHERE user_id = ?'),
@@ -918,6 +927,7 @@ const routes = {
     send(res, 200, {
       convert: { rate: CONVERT_RATE, min: CONVERT_MIN },
       dailyPoke: DAILY_POKE,
+      favorites: u ? q.favsOf.all(u.id).map(r => r.set_id).filter(id => SET.has(id)) : [],
       mystery: {
         id: MYSTERY_SET.id, name: MYSTERY_SET.name, total: MYSTERY_SET.cards.length, sets: catalog.sets.length,
         pack: { label: MYSTERY_SET.pack.label, price: MYSTERY_SET.pack.price, size: MYSTERY_SET.pack.size }, rates: MYSTERY_SET.rates,
@@ -1091,6 +1101,15 @@ const routes = {
       set: { id: set.id, name: set.name, logo: set.logo },
       cards: set.cards.map(c => cardOut(c, { qty: qty.get(c.id) || 0, sell: c.sell, locked: locked.has(c.id) })),
     });
+  },
+
+  // Boosters favoris (onglet « ⭐ Favoris » de la boutique)
+  'POST /api/favorites': async (req, res) => {
+    const u = requireUser(req);
+    const { setId, on } = await readJson(req);
+    if (!SET.has(setId)) throw new HttpError(400, 'Extension inconnue');
+    if (on) q.favAdd.run(u.id, setId, Date.now()); else q.favDel.run(u.id, setId);
+    send(res, 200, { favorites: q.favsOf.all(u.id).map(r => r.set_id).filter(id => SET.has(id)) });
   },
 
   // Cadenas : une carte verrouillée n'est ni revendue avec les doubles, ni échangeable

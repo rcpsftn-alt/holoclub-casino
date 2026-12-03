@@ -717,3 +717,11 @@ a.avatar-btn { display: inline-flex; }
 .badge-note { margin: 6px 0 0; padding: 8px 12px; border-radius: 10px; background: #e0213a1f; border: 1px solid #ff6b7d66; color: #ffb3bd; font-size: 14px; }
 .ph-stats .stat-flag { border-color: #ff6b7d88; background: linear-gradient(135deg, #e0213a2a, #ffffff05); }
 .ph-stats .stat-flag b { color: #ff6b7d; font-size: 1.6em; text-shadow: 0 0 16px #ff2a4580; }
+
+/* ---------- Boosters favoris, lien depuis une carte ---------- */
+.fav-btn { position: absolute; top: 10px; right: 10px; z-index: 3; width: 38px; height: 38px; border-radius: 50%; border: 1px solid #ffffff30;
+  background: #0b0d1acc; color: #fff; font-size: 20px; line-height: 1; cursor: pointer; backdrop-filter: blur(4px); }
+.fav-btn.on { color: #ffd25e; border-color: #ffd25e99; text-shadow: 0 0 10px #ffd25e99; }
+.fav-btn:hover { transform: scale(1.08); }
+.set-flash { animation: set-flash 2.6s ease-out; }
+@keyframes set-flash { 0%, 40% { box-shadow: 0 0 0 3px #ffd25e, 0 0 40px #ffd25e88; } 100% { box-shadow: none; } }
