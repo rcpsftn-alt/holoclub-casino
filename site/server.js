@@ -28,6 +28,8 @@ const CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || '';
 const BOT_SECRET = process.env.BOT_SECRET || '';
 const WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL || '';
 const DEV_LOGIN = process.env.DEV_LOGIN === '1';
+// Comptes admin (identifiants Discord séparés par des virgules) : panneau Admin du site
+const ADMINS = new Set((process.env.ADMIN_DISCORD_IDS || '').split(',').map(s => s.trim()).filter(Boolean));
 const SECURE_COOKIE = PUBLIC_URL.startsWith('https://');
 const SESSION_DAYS = 30;
 // Adresse de retour Discord. Par défaut <PUBLIC_URL>/auth/callback ; avec l'adresse fixe
@@ -120,6 +122,26 @@ db.exec(`
     card_id TEXT NOT NULL,
     created_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS opens (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    set_id TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    free_used INTEGER NOT NULL DEFAULT 0,
+    paid_pp INTEGER NOT NULL DEFAULT 0,
+    cards TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS opens_user ON opens(user_id, id);
+  CREATE TABLE IF NOT EXISTS admin_log (
+    id INTEGER PRIMARY KEY,
+    admin_id INTEGER NOT NULL REFERENCES users(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    pokepieces INTEGER NOT NULL DEFAULT 0,
+    free_packs INTEGER NOT NULL DEFAULT 0,
+    reason TEXT,
+    created_at INTEGER NOT NULL
+  );
 `);
 
 // Migration d'une base créée avant les Poképièces : on ajoute les colonnes manquantes.
@@ -132,6 +154,12 @@ db.exec(`
     console.log(`Migration : Poképièces ajoutées (${START_POKE} par joueur existant).`);
   }
   if (!has('ledger', 'currency')) db.exec(`ALTER TABLE ledger ADD COLUMN currency TEXT NOT NULL DEFAULT 'cc'`);
+  // Journal des ouvertures : on reprend les anciennes ouvertures payées depuis le ledger (sans le détail des cartes)
+  if (!db.prepare('SELECT 1 FROM opens LIMIT 1').get()) {
+    db.exec(`INSERT INTO opens (user_id, set_id, count, free_used, paid_pp, cards, created_at)
+             SELECT user_id, substr(reason, 9), 1, 0, -delta, NULL, created_at FROM ledger
+             WHERE currency = 'pp' AND reason LIKE 'booster:%' ORDER BY id`);
+  }
   if (!has('users', 'free_packs')) {
     db.exec(`ALTER TABLE users ADD COLUMN free_packs INTEGER NOT NULL DEFAULT 0;
              ALTER TABLE users ADD COLUMN free_packs_at INTEGER NOT NULL DEFAULT 0;`);
@@ -163,6 +191,17 @@ const q = {
   feed: db.prepare(`SELECT p.card_id, p.created_at, u.name FROM pulls p JOIN users u ON u.id = p.user_id
                     ORDER BY p.id DESC LIMIT 20`),
   topCoins: db.prepare('SELECT name, avatar, discord_id, coins FROM users ORDER BY coins DESC LIMIT 10'),
+  insertOpen: db.prepare('INSERT INTO opens (user_id, set_id, count, free_used, paid_pp, cards, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+  opens: db.prepare(`SELECT o.*, u.name, u.avatar FROM opens o JOIN users u ON u.id = o.user_id
+                     WHERE (? IS NULL OR o.user_id = ?) AND (? IS NULL OR o.id < ?) ORDER BY o.id DESC LIMIT ?`),
+  adminUsers: db.prepare(`SELECT u.*, (SELECT COUNT(*) FROM owned o WHERE o.user_id = u.id) AS distinct_cards,
+                            (SELECT COALESCE(SUM(qty), 0) FROM owned o WHERE o.user_id = u.id) AS total_cards,
+                            (SELECT COALESCE(SUM(count), 0) FROM opens o WHERE o.user_id = u.id) AS packs_opened,
+                            (SELECT MAX(created_at) FROM opens o WHERE o.user_id = u.id) AS last_open
+                          FROM users u ORDER BY u.id`),
+  insertAdminLog: db.prepare('INSERT INTO admin_log (admin_id, user_id, pokepieces, free_packs, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+  adminLog: db.prepare(`SELECT l.*, a.name AS admin_name, u.name AS user_name FROM admin_log l
+                        JOIN users a ON a.id = l.admin_id JOIN users u ON u.id = l.user_id ORDER BY l.id DESC LIMIT 50`),
   topCards: db.prepare(`SELECT u.name, u.avatar, u.discord_id, COUNT(o.card_id) AS distinct_cards
                         FROM users u JOIN owned o ON o.user_id = u.id
                         GROUP BY u.id ORDER BY distinct_cards DESC LIMIT 10`),
@@ -219,6 +258,7 @@ function publicUser(u) {
     name: u.name,
     avatar: u.avatar,
     discordId: u.discord_id,
+    ...(ADMINS.has(u.discord_id) ? { isAdmin: true } : {}),
     coins: u.coins,
     pokepieces: u.pokepieces,
     nextDaily: Math.max(0, u.last_daily + DAILY_COOLDOWN_MS - Date.now()),
@@ -259,7 +299,7 @@ function notify(userId) {
   const u = q.userById.get(userId);
   const p = publicUser(u);
   // Avec Lecaz, les CasinoCoins ne sont pas ici : le navigateur les relit via /api/me
-  const data = `data: ${JSON.stringify({ ...(LECAZ ? {} : { coins: p.coins }), pokepieces: p.pokepieces, nextDailyPoke: p.nextDailyPoke })}\n\n`;
+  const data = `data: ${JSON.stringify({ ...(LECAZ ? {} : { coins: p.coins }), pokepieces: p.pokepieces, nextDailyPoke: p.nextDailyPoke, freePacks: p.freePacks, nextFreeIn: p.nextFreeIn, freeMax: p.freeMax })}\n\n`;
   for (const res of set) res.write(data);
 }
 
@@ -373,6 +413,12 @@ function currentUser(req) {
   if (!token) return null;
   const s = q.session.get(token, Date.now());
   return s ? q.userById.get(s.user_id) : null;
+}
+
+function requireAdmin(req) {
+  const u = requireUser(req);
+  if (!ADMINS.has(u.discord_id)) throw new HttpError(403, 'Réservé aux admins');
+  return u;
 }
 
 function requireUser(req) {
@@ -556,12 +602,35 @@ const routes = {
         }
         packs.push(out);
       }
+      q.insertOpen.run(u.id, set.id, count, freeUsed, paid * set.pack.price, JSON.stringify(packs.map(p => p.map(c => c.id))), Date.now());
       const after = q.userById.get(u.id);
       return { packs, cards: packs[0], freeUsed, paid, pokepieces: after.pokepieces, ...freePacksOf(after) };
     });
     notify(u.id);
     announce(u, result.packs.flat());
     send(res, 200, result);
+  },
+
+  // Progression extension par extension, détaillée par rareté (vue « Extensions » du classeur)
+  'GET /api/collection/summary': (req, res) => {
+    const u = requireUser(req);
+    const owned = new Set(q.ownedAll.all(u.id).map(r => r.card_id));
+    const ORDER = Object.keys(CLASS_LABEL);
+    send(res, 200, catalog.sets.map(s => {
+      const by = {};
+      let n = 0;
+      for (const c of s.cards) {
+        const e = (by[c.cls] ||= [0, 0]);
+        e[1]++;
+        if (owned.has(c.id)) { e[0]++; n++; }
+      }
+      return {
+        id: s.id, name: s.name, logo: s.logo, serie: s.serie, serieName: s.serieName, releaseDate: s.releaseDate,
+        cover: s.cards.find(c => c.tier === 'X')?.image || s.cards[0]?.image || null,
+        total: s.cards.length, owned: n,
+        byClass: ORDER.filter(k => by[k]).map(k => [k, by[k][0], by[k][1]]),
+      };
+    }));
   },
 
   'GET /api/collection': (req, res, url) => {
@@ -654,6 +723,68 @@ const routes = {
     }
     notify(u.id);
     send(res, 200, { spent, gained, ...publicUser(after), coins: debit.coins, casino: 'lecaz' });
+  },
+
+  // --- Admin (comptes listés dans ADMIN_DISCORD_IDS) ---
+  'GET /api/admin/users': (req, res) => {
+    requireAdmin(req);
+    send(res, 200, q.adminUsers.all().map(u => ({
+      id: u.id, name: u.name, avatar: u.avatar, discordId: u.discord_id, isAdmin: ADMINS.has(u.discord_id),
+      pokepieces: u.pokepieces, ...freePacksOf(u), distinctCards: u.distinct_cards, totalCards: u.total_cards,
+      packsOpened: u.packs_opened, lastOpen: u.last_open, createdAt: u.created_at,
+    })));
+  },
+
+  // Don (ou retrait) de Poképièces et de boosters gratuits à un joueur
+  'POST /api/admin/give': async (req, res) => {
+    const admin = requireAdmin(req);
+    const body = await readJson(req);
+    const target = q.userById.get(Number(body.userId));
+    if (!target) throw new HttpError(404, 'Joueur introuvable');
+    const pp = Number(body.pokepieces || 0), free = Number(body.freePacks || 0);
+    if (!Number.isInteger(pp) || Math.abs(pp) > 1_000_000) throw new HttpError(400, 'Poképièces : nombre entier entre -1 000 000 et 1 000 000');
+    if (!Number.isInteger(free) || Math.abs(free) > 100) throw new HttpError(400, 'Boosters gratuits : nombre entier entre -100 et 100');
+    if (!pp && !free) throw new HttpError(400, 'Rien à donner');
+    const reason = String(body.reason || '').trim().slice(0, 80);
+    const after = tx(() => {
+      if (pp) changeCoins(target.id, pp, `admin:${admin.name}${reason ? ` (${reason})` : ''}`.slice(0, 120), 'pp');
+      if (free) {
+        const fp = freePacksOf(q.userById.get(target.id));
+        const count = Math.max(0, Math.min(999, fp.freePacks + free)); // un don peut dépasser le stock normal de 20
+        q.setFreePacks.run(count, count >= FREE_PACK_MAX ? Date.now() : fp.freeAt, target.id);
+      }
+      q.insertAdminLog.run(admin.id, target.id, pp, free, reason || null, Date.now());
+      return q.userById.get(target.id);
+    });
+    notify(target.id);
+    send(res, 200, { id: after.id, name: after.name, pokepieces: after.pokepieces, ...freePacksOf(after) });
+  },
+
+  // Journal des ouvertures de boosters (tous les joueurs, ou un seul avec ?user=)
+  'GET /api/admin/opens': (req, res, url) => {
+    requireAdmin(req);
+    const user = url.searchParams.get('user') ? Number(url.searchParams.get('user')) : null;
+    const before = url.searchParams.get('before') ? Number(url.searchParams.get('before')) : null;
+    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 40));
+    const RANK = ['RGB', 'HR', 'SIR', 'SH', 'IR', 'UR', 'PIKA', 'H1', 'RH', 'R', 'U', 'C'];
+    send(res, 200, q.opens.all(user, user, before, before, limit).map(o => {
+      const ids = o.cards ? JSON.parse(o.cards).flat() : null;
+      const cards = (ids || []).map(id => CARD.get(id)).filter(Boolean);
+      const hits = cards.filter(c => c.tier === 'H' || c.tier === 'X')
+        .sort((a, b) => RANK.indexOf(a.cls) - RANK.indexOf(b.cls))
+        .map(c => ({ id: c.id, name: c.name, image: c.image, tier: c.tier, cls: c.cls, rarity: c.rarity, classLabel: CLASS_LABEL[c.cls] }));
+      return {
+        id: o.id, userId: o.user_id, name: o.name, avatar: o.avatar, setId: o.set_id, setName: SET.get(o.set_id)?.name || o.set_id,
+        count: o.count, freeUsed: o.free_used, paidPP: o.paid_pp, nbCards: ids ? ids.length : null, hits, at: o.created_at,
+      };
+    }));
+  },
+
+  'GET /api/admin/log': (req, res) => {
+    requireAdmin(req);
+    send(res, 200, q.adminLog.all().map(l => ({
+      id: l.id, admin: l.admin_name, user: l.user_name, pokepieces: l.pokepieces, freePacks: l.free_packs, reason: l.reason, at: l.created_at,
+    })));
   },
 
   'GET /api/leaderboard': (req, res) => {

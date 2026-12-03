@@ -78,6 +78,8 @@ function listen() {
   events.onmessage = e => {
     const d = JSON.parse(e.data);
     if (!state.me) return;
+    if (d.freePacks !== undefined && d.freePacks > (state.me.freePacks || 0) && !document.hidden) toast(`🎁 +${d.freePacks - (state.me.freePacks || 0)} booster(s) gratuit(s) !`);
+    syncFree(d);
     for (const key of ['coins', 'pokepieces']) {
       if (d[key] === undefined || d[key] === state.me[key]) continue;
       const diff = d[key] - state.me[key];
@@ -116,6 +118,7 @@ document.addEventListener('error', e => {
 const ICONS = {
   shop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M5 8h14M10 3l-1 5M14 3l1 5"/></svg>',
   binder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="9" rx="1.5"/><rect x="3" y="15" width="7" height="6" rx="1.5"/><rect x="14" y="15" width="7" height="6" rx="1.5"/></svg>',
+  admin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/></svg>',
   board: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4zM17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/></svg>',
 };
 const LOGO = '<svg class="logo-mark" viewBox="0 0 64 64"><use href="#mark"/></svg>';
@@ -146,13 +149,14 @@ function render() {
       </div>
     </header>
     <nav class="tabbar">
-      ${[['boutique', 'Boutique', 'shop'], ['classeur', 'Classeur', 'binder'], ['classement', 'Classement', 'board']]
+      ${[['boutique', 'Boutique', 'shop'], ['classeur', 'Classeur', 'binder'], ['classement', 'Classement', 'board'],
+        ...(state.me.isAdmin ? [['admin', 'Admin', 'admin']] : [])]
         .map(([k, l, i]) => `<a href="#/${k}" class="tab ${r === k ? 'active' : ''}" style="text-decoration:none">${ICONS[i]}${l}</a>`).join('')}
     </nav>
     <main id="view"></main>`;
   setBalance('coins', state.me.coins);
   setBalance('pokepieces', state.me.pokepieces);
-  ({ boutique: viewShop, classeur: viewBinder, classement: viewBoard }[r] || viewShop)();
+  ({ boutique: viewShop, classeur: viewBinder, classement: viewBoard, ...(state.me.isAdmin ? { admin: viewAdmin } : {}) }[r] || viewShop)();
 }
 
 function renderLogin() {
@@ -184,6 +188,7 @@ async function viewShop() {
     <div id="sets" class="sets"></div>
     <h2>Dernières belles cartes</h2><div id="feed" class="feed"></div>`;
   const [{ sets, convert, dailyPoke }, feed] = await Promise.all([api('/api/sets'), api('/api/feed')]);
+  state.feed = feed;
   Object.assign(state, { sets, convert, dailyPoke });
   state.shopSerie ||= sets[0]?.serie || 'all';
   renderFree();
@@ -193,7 +198,7 @@ async function viewShop() {
   renderSets();
   $('#shop-search').addEventListener('input', e => { state.shopSearch = e.target.value; renderSeries(); renderSets(); });
   $('#feed').innerHTML = feed.length
-    ? feed.map(c => `<div class="feed-item">${cardHTML(c)}<b>${esc(c.name)}</b>par ${esc(c.by)}</div>`).join('')
+    ? feed.map((c, i) => `<button class="feed-item" data-action="zoom-feed" data-i="${i}">${cardHTML(c, { low: true })}<b>${esc(c.name)}</b>par ${esc(c.by)}</button>`).join('')
     : '<p class="empty">Personne n\'a encore tiré de grosse carte. À toi de jouer !</p>';
 }
 
@@ -363,12 +368,65 @@ function refreshBuyButtons() {
 }
 
 // ---------- Classeur ----------
+// ---------- Classeur : vue « Extensions » (progression de chaque extension) ----------
+const CLS_SHORT = { C: 'C', U: 'U', R: 'R', RH: 'Holo', H1: 'DR', PIKA: 'Pika', UR: 'UR', IR: 'IR', SH: 'Shiny', SIR: 'SIR', HR: 'HR', RGB: 'RGB' };
+const CLS_NAME = { C: 'Commune', U: 'Peu commune', R: 'Rare', RH: 'Rare holo', H1: 'Double rare / V', PIKA: 'Pikachu Rare', UR: 'Ultra rare',
+  IR: 'Illustration rare', SH: 'Chromatique', SIR: 'Illustration spéciale rare', HR: 'Hyper rare', RGB: 'RGB Rare' };
+
+async function viewExtensions() {
+  const v = $('#view');
+  state.ext ||= { show: 'all', sort: 'cards', q: '' };
+  v.innerHTML = `<h1>Classeur</h1>
+    <button class="all-cards" data-action="binder-open" data-set="all">📚 <b>Toutes les cartes</b><span id="all-count"></span><i>→</i></button>
+    <div class="ext-bar">
+      <span id="ext-count" class="ext-count"></span>
+      <input id="ext-search" class="ext-search" type="search" placeholder="Chercher une extension…" value="${esc(state.ext.q)}">
+      <div class="seg"><span>Afficher</span>${[['all', 'Tous'], ['todo', 'À compléter'], ['done', 'Complets']]
+        .map(([k, l]) => `<button class="${state.ext.show === k ? 'on' : ''}" data-action="ext-show" data-k="${k}">${l}</button>`).join('')}</div>
+      <div class="seg"><span>Trier</span>${[['cards', 'Plus de cartes'], ['pct', 'Plus avancés'], ['az', 'A → Z']]
+        .map(([k, l]) => `<button class="${state.ext.sort === k ? 'on' : ''}" data-action="ext-sort" data-k="${k}">${l}</button>`).join('')}</div>
+    </div>
+    <div id="ext-grid" class="ext-grid"><p class="empty">Chargement…</p></div>`;
+  $('#ext-search').addEventListener('input', e => { state.ext.q = e.target.value; drawExtensions(); });
+  state.summary = await api('/api/collection/summary');
+  drawExtensions();
+}
+
+function drawExtensions() {
+  const el = $('#ext-grid');
+  if (!el || !state.summary) return;
+  const { show, sort } = state.ext, q = norm(state.ext.q).trim();
+  const all = state.summary;
+  const own = all.reduce((n, s) => n + s.owned, 0), tot = all.reduce((n, s) => n + s.total, 0);
+  $('#all-count').textContent = `${fmt(own)} / ${fmt(tot)} · ${(own / tot * 100).toFixed(1).replace('.', ',')} %`;
+  let list = all.filter(s => (show === 'all' || (show === 'todo' ? s.owned > 0 && s.owned < s.total : s.owned === s.total))
+    && (!q || norm(`${s.name} ${s.serieName}`).includes(q)));
+  const byDate = (a, b) => (b.releaseDate || '').localeCompare(a.releaseDate || '');
+  list.sort(sort === 'az' ? (a, b) => a.name.localeCompare(b.name, 'fr')
+    : sort === 'pct' ? (a, b) => (b.owned / b.total - a.owned / a.total) || byDate(a, b)
+    : (a, b) => (b.owned - a.owned) || byDate(a, b));
+  $('#ext-count').textContent = `${list.length} extension${list.length > 1 ? 's' : ''}`;
+  el.innerHTML = list.map(s => {
+    const pct = Math.floor(s.owned / s.total * 100);
+    return `<button class="ext-card${s.owned === s.total ? ' done' : ''}" data-action="binder-open" data-set="${esc(s.id)}">
+      <div class="ext-cover">${s.cover ? `<img src="${esc(s.cover)}/low.webp" alt="" loading="lazy">` : ''}</div>
+      <div class="ext-body">
+        <b class="ext-name">${esc(s.name)}</b>
+        <span class="ext-num">${s.owned}/${s.total} · ${pct} %${s.owned === s.total ? ' · ✅' : ''}</span>
+        <div class="ext-bar-p"><i style="width:${(s.owned / s.total * 100).toFixed(1)}%"></i></div>
+        <div class="ext-cls">${s.byClass.map(([k, o, t]) => `<span class="cls-${k}${o === t ? ' full' : ''}" title="${esc(CLS_NAME[k] || k)}">${CLS_SHORT[k] || k} ${o}/${t}</span>`).join('')}</div>
+      </div>
+    </button>`;
+  }).join('') || '<p class="empty">Aucune extension ici.</p>';
+}
+
 async function viewBinder() {
+  if (!state.binderSet) return viewExtensions();
   const v = $('#view');
   if (!state.sets.length) Object.assign(state, await api('/api/sets'));
-  state.binderSet ||= state.sets[0]?.id;
   const all = state.binderSet === 'all';
   v.innerHTML = `<h1>Classeur</h1>
+    <button class="chip back-chip" data-action="binder-open" data-set="">← Toutes les extensions</button>
     <label class="binder-pick">Extension
       <select id="binder-set">
         <option value="all" ${all ? 'selected' : ''}>📚 Toutes les extensions (${fmt(state.sets.reduce((n, s) => n + s.owned, 0))} / ${fmt(state.sets.reduce((n, s) => n + s.total, 0))})</option>
@@ -444,6 +502,118 @@ function drawBinder() {
     while (i < shown.length && sentinel.getBoundingClientRect().top < innerHeight + 1200) more();
   };
   binderMore();
+}
+
+// ---------- Admin (onglet visible seulement pour les comptes admin) ----------
+const ago = t => {
+  if (!t) return '—';
+  const s = (Date.now() - t) / 1000;
+  if (s < 60) return 'à l\'instant';
+  if (s < 3600) return `il y a ${Math.floor(s / 60)} min`;
+  if (s < 86400) return `il y a ${Math.floor(s / 3600)} h`;
+  return new Date(t).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+};
+
+async function viewAdmin() {
+  const v = $('#view');
+  state.admin ||= { user: null, search: '' };
+  v.innerHTML = `<h1>Admin</h1><p class="sub">Joueurs, dons et journal des ouvertures.</p>
+    <h2>👥 Joueurs</h2>
+    <input id="admin-search" class="binder-search" type="search" placeholder="Chercher un joueur…" value="${esc(state.admin.search)}">
+    <div id="admin-users" class="admin-users"><p class="empty">Chargement…</p></div>
+    <h2 id="opens-title">📦 Ouvertures de boosters</h2>
+    <div id="admin-opens-filter"></div>
+    <div id="admin-opens" class="admin-opens"></div>
+    <div id="admin-opens-more"></div>
+    <h2>📝 Dons des admins</h2>
+    <div id="admin-log" class="admin-log"></div>`;
+  $('#admin-search').addEventListener('input', e => { state.admin.search = e.target.value; drawAdminUsers(); });
+  await Promise.all([loadAdminUsers(), loadOpens(true), loadAdminLog()]);
+}
+
+async function loadAdminUsers() {
+  state.admin.users = await api('/api/admin/users');
+  drawAdminUsers();
+}
+
+function drawAdminUsers() {
+  const el = $('#admin-users');
+  if (!el) return;
+  const q = norm(state.admin.search).trim();
+  const users = state.admin.users.filter(u => !q || norm(u.name).includes(q)).sort((a, b) => (b.lastOpen || b.createdAt) - (a.lastOpen || a.createdAt));
+  el.innerHTML = users.map(u => `
+    <article class="admin-user" data-user="${u.id}">
+      <div class="au-top">
+        ${avatarHTML(u)}
+        <div class="au-name"><b>${esc(u.name)}</b>${u.isAdmin ? ' <span class="cls cls-UR">admin</span>' : ''}
+          <small>inscrit ${ago(u.createdAt)} · dernier booster ${ago(u.lastOpen)}</small></div>
+      </div>
+      <div class="au-stats">
+        <span>${coinIcon('pokepieces', true)} <b>${fmt(u.pokepieces)}</b></span>
+        <span>🎁 <b>${u.freePacks}</b></span>
+        <span>📦 <b>${fmt(u.packsOpened)}</b> boosters</span>
+        <span>🃏 <b>${fmt(u.distinctCards)}</b> cartes (${fmt(u.totalCards)})</span>
+      </div>
+      <form class="au-give" data-form="give" data-user="${u.id}">
+        <label>Poképièces<input name="pp" type="number" inputmode="numeric" step="1" placeholder="ex. 1000"></label>
+        <label>Boosters 🎁<input name="free" type="number" inputmode="numeric" step="1" placeholder="ex. 10"></label>
+        <label class="au-reason">Motif<input name="reason" maxlength="80" placeholder="facultatif"></label>
+        <div class="au-actions">
+          <button class="btn btn-holo">Donner</button>
+          <button type="button" class="chip" data-action="admin-quick" data-user="${u.id}" data-free="10">+10 🎁</button>
+          <button type="button" class="chip" data-action="admin-quick" data-user="${u.id}" data-pp="1000">+1 000 P</button>
+          <button type="button" class="chip" data-action="admin-filter" data-user="${u.id}">Ses ouvertures</button>
+        </div>
+      </form>
+    </article>`).join('') || '<p class="empty">Aucun joueur.</p>';
+}
+
+async function adminGive(userId, pp, free, reason) {
+  const u = state.admin.users.find(x => x.id === userId);
+  const parts = [pp ? `${pp > 0 ? '+' : ''}${fmt(pp)} Poképièces` : '', free ? `${free > 0 ? '+' : ''}${free} booster(s) gratuit(s)` : ''].filter(Boolean).join(' et ');
+  if (!parts) return toast('Indique des Poképièces ou des boosters', true);
+  if (!confirm(`Donner ${parts} à ${u?.name} ?`)) return;
+  try {
+    const r = await api('/api/admin/give', { userId, pokepieces: pp, freePacks: free, reason });
+    toast(`${r.name} : ${parts}`);
+    if (u) Object.assign(u, { pokepieces: r.pokepieces, freePacks: r.freePacks });
+    if (state.me && u?.discordId === state.me.discordId) { setBalance('pokepieces', r.pokepieces); syncFree(r); }
+    drawAdminUsers();
+    loadAdminLog();
+  } catch (err) { toast(err.message, true); }
+}
+
+async function loadOpens(reset) {
+  const el = $('#admin-opens');
+  if (!el) return;
+  if (reset) { state.admin.opens = []; el.innerHTML = ''; }
+  const last = state.admin.opens.at(-1);
+  const qs = new URLSearchParams({ limit: 30, ...(state.admin.user ? { user: state.admin.user } : {}), ...(last ? { before: last.id } : {}) });
+  const rows = await api(`/api/admin/opens?${qs}`);
+  state.admin.opens.push(...rows);
+  const who = state.admin.user && state.admin.users?.find(u => u.id === state.admin.user);
+  $('#admin-opens-filter').innerHTML = who
+    ? `<div class="chips"><span class="chip active">${esc(who.name)}</span><button class="chip" data-action="admin-filter" data-user="">✕ Tous les joueurs</button></div>` : '';
+  el.insertAdjacentHTML('beforeend', rows.map(o => `
+    <div class="open-row">
+      ${avatarHTML(o)}
+      <div class="or-main">
+        <div><b>${esc(o.name)}</b> · ${esc(o.setName)}${o.count > 1 ? ` · <b>x${o.count}</b>` : ''}</div>
+        <small>${ago(o.at)} · ${o.freeUsed ? `🎁 ${o.freeUsed} gratuit${o.freeUsed > 1 ? 's' : ''}` : ''}${o.freeUsed && o.paidPP ? ' + ' : ''}${o.paidPP ? `${fmt(o.paidPP)} Poképièces` : ''}${o.nbCards ? ` · ${o.nbCards} cartes` : ''}</small>
+        ${o.hits.length ? `<div class="or-hits">${o.hits.slice(0, 12).map(c => `<span class="hit" title="${esc(c.name)} · ${esc(c.rarity)}"><img src="${esc(c.image)}/low.webp" alt="" loading="lazy"><i class="cls cls-${esc(c.cls)}">${esc(c.classLabel)}</i></span>`).join('')}${o.hits.length > 12 ? `<span class="hit-more">+${o.hits.length - 12}</span>` : ''}</div>`
+          : o.nbCards == null ? '<small class="muted">détail des cartes non enregistré (ancienne ouverture)</small>' : '<small class="muted">pas de holo</small>'}
+      </div>
+    </div>`).join('') || (reset ? '<p class="empty">Aucune ouverture.</p>' : ''));
+  $('#admin-opens-more').innerHTML = rows.length === 30 ? '<button class="btn" data-action="admin-more">Voir plus</button>' : '';
+}
+
+async function loadAdminLog() {
+  const el = $('#admin-log');
+  if (!el) return;
+  const rows = await api('/api/admin/log');
+  el.innerHTML = rows.map(l => `<div class="log-row"><span>${ago(l.at)}</span><span><b>${esc(l.admin)}</b> → <b>${esc(l.user)}</b> :
+    ${[l.pokepieces ? `${l.pokepieces > 0 ? '+' : ''}${fmt(l.pokepieces)} Poképièces` : '', l.freePacks ? `${l.freePacks > 0 ? '+' : ''}${l.freePacks} 🎁` : ''].filter(Boolean).join(', ')}
+    ${l.reason ? `<i>« ${esc(l.reason)} »</i>` : ''}</span></div>`).join('') || '<p class="empty">Aucun don pour l\'instant.</p>';
 }
 
 // ---------- Classement ----------
@@ -675,10 +845,17 @@ document.addEventListener('click', async e => {
   if (a === 'open10') return openPack(el.dataset.set, true, 10);
   if (a === 'serie') { state.shopSerie = el.dataset.serie; renderSeries(); return renderSets(); }
   if (a === 'rates') return showRates(el.dataset.set);
+  if (a === 'admin-quick') return adminGive(Number(el.dataset.user), Number(el.dataset.pp || 0), Number(el.dataset.free || 0), '');
+  if (a === 'admin-filter') { state.admin.user = el.dataset.user ? Number(el.dataset.user) : null; await loadOpens(true); $('#opens-title')?.scrollIntoView({ behavior: 'smooth' }); return; }
+  if (a === 'admin-more') return loadOpens(false);
   if (a === 'see-cards') { state.binderSet = el.dataset.set; state.filter = 'all'; state.binderSearch = ''; location.hash = '#/classeur'; return; }
   if (a === 'close-zoom') { zoom.hidden = true; return; }
   if (a === 'flip-card') { el.classList.toggle('flipped'); return; }
   if (a === 'zoom-card') return showZoom(opening.cards.find(c => c.id === el.dataset.id));
+  if (a === 'binder-open') { state.binderSet = el.dataset.set || null; state.filter = 'all'; state.binderSearch = ''; window.scrollTo(0, 0); return viewBinder(); }
+  if (a === 'ext-show') { state.ext.show = el.dataset.k; return viewExtensions(); }
+  if (a === 'ext-sort') { state.ext.sort = el.dataset.k; return viewExtensions(); }
+  if (a === 'zoom-feed') return showZoom(state.feed[Number(el.dataset.i)]);
   if (a === 'zoom') return showZoom(state.binderCards.find(c => c.id === el.dataset.id));
   if (a === 'binder-set') { state.binderSet = el.dataset.set; return viewBinder(); }
   if (a === 'filter') { state.filter = el.dataset.filter; return drawBinder(); }
@@ -727,6 +904,12 @@ document.addEventListener('keydown', e => {
 });
 
 document.addEventListener('submit', async e => {
+  if (e.target.dataset.form === 'give') {
+    e.preventDefault();
+    const f = e.target;
+    await adminGive(Number(f.dataset.user), Math.trunc(Number(f.pp.value) || 0), Math.trunc(Number(f.free.value) || 0), f.reason.value);
+    return;
+  }
   if (e.target.dataset.form !== 'convert') return;
   e.preventDefault();
   const input = $('#convert-amount');
