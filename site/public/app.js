@@ -89,12 +89,12 @@ function listen() {
 }
 
 // ---------- Cartes ----------
-function cardHTML(c, { missing = false, qty = 0, isNew = false } = {}) {
-  if (missing) return `<div class="card missing"><span class="num">${esc(c.number)}</span></div>`;
-  const inner = c.image
-    ? `<img src="${esc(c.image)}/high.webp" alt="${esc(c.name)}" loading="lazy" draggable="false" data-name="${esc(c.name)}" data-num="${esc(c.number)}" data-rarity="${esc(c.rarity)}">`
+function cardHTML(c, { missing = false, qty = 0, isNew = false, low = false, dim = false } = {}) {
+  if (missing && !c.image) return `<div class="card missing"><span class="num">${esc(c.number)}</span></div>`;
+  const inner = c.image && !c.noImage
+    ? `<img src="${esc(c.image)}/${low ? 'low' : 'high'}.webp" alt="${esc(c.name)}" loading="lazy" decoding="async" draggable="false" data-name="${esc(c.name)}" data-num="${esc(c.number)}" data-rarity="${esc(c.rarity)}">`
     : placeholder(c);
-  return `<div class="card tier-${c.tier}">${inner}${qty > 1 ? `<span class="qty">×${qty}</span>` : ''}${isNew ? '<span class="new-badge">NEW</span>' : ''}</div>`;
+  return `<div class="card tier-${c.tier}${dim || missing ? ' dim' : ''}">${inner}${qty > 1 ? `<span class="qty">×${qty}</span>` : ''}${isNew ? '<span class="new-badge">NEW</span>' : ''}</div>`;
 }
 function placeholder(c) {
   return `<div class="ph"><b>${esc(c.name)}</b><div class="ph-ball"></div><small><span>${esc(c.rarity)}</span><span>#${esc(c.number)}</span></small></div>`;
@@ -287,6 +287,7 @@ function renderSets() {
           ${buyButton(s)}
           ${buy10Button(s)}
           <button class="btn btn-rates" data-action="rates" data-set="${esc(s.id)}" title="Taux de cette extension">%</button>
+          <button class="btn btn-cards" data-action="see-cards" data-set="${esc(s.id)}">🔍 Voir les ${fmt(s.total)} cartes</button>
         </div>
       </div>
     </article>`).join('') || '<p class="empty">Aucune extension trouvée.</p>';
@@ -366,34 +367,83 @@ async function viewBinder() {
   const v = $('#view');
   if (!state.sets.length) Object.assign(state, await api('/api/sets'));
   state.binderSet ||= state.sets[0]?.id;
+  const all = state.binderSet === 'all';
   v.innerHTML = `<h1>Classeur</h1>
     <label class="binder-pick">Extension
-      <select id="binder-set">${seriesList().map(([id, name]) => `<optgroup label="${esc(name)}">${state.sets.filter(s => s.serie === id)
-        .map(s => `<option value="${esc(s.id)}" ${s.id === state.binderSet ? 'selected' : ''}>${esc(s.name)} (${s.owned}/${s.total})</option>`).join('')}</optgroup>`).join('')}</select>
+      <select id="binder-set">
+        <option value="all" ${all ? 'selected' : ''}>📚 Toutes les extensions (${fmt(state.sets.reduce((n, s) => n + s.owned, 0))} / ${fmt(state.sets.reduce((n, s) => n + s.total, 0))})</option>
+        ${seriesList().map(([id, name]) => `<optgroup label="${esc(name)}">${state.sets.filter(s => s.serie === id)
+        .map(s => `<option value="${esc(s.id)}" ${s.id === state.binderSet ? 'selected' : ''}>${esc(s.name)} (${s.owned}/${s.total})</option>`).join('')}</optgroup>`).join('')}
+      </select>
     </label>
-    <div id="binder"><p class="empty">Chargement…</p></div>`;
+    <input id="binder-search" class="binder-search" type="search" placeholder="Chercher une carte (Dracaufeu, Pikachu…)" value="${esc(state.binderSearch || '')}" aria-label="Chercher une carte">
+    <div id="binder"><p class="empty">Chargement${all ? ' des ' + fmt(state.sets.reduce((n, s) => n + s.total, 0)) + ' cartes' : ''}…</p></div>`;
   $('#binder-set').addEventListener('change', e => { state.binderSet = e.target.value; viewBinder(); });
-  const { cards } = await api(`/api/collection?set=${encodeURIComponent(state.binderSet)}`);
-  state.binderCards = cards;
+  $('#binder-search').addEventListener('input', e => { state.binderSearch = e.target.value; drawBinder(); });
+  const data = await api(`/api/collection?set=${encodeURIComponent(state.binderSet)}`);
+  state.binderCards = data.all ? expandAll(data) : data.cards;
+  state.binderAll = !!data.all;
   drawBinder();
 }
 
+// Toutes les extensions : le serveur envoie une ligne compacte par carte, on reconstruit les cartes ici
+function expandAll(d) {
+  const f = Object.fromEntries(d.fields.map((k, i) => [k, i]));
+  return d.cards.map(r => {
+    const set = d.sets[r[f.set]], cls = r[f.cls];
+    return {
+      id: r[f.id], name: r[f.name], image: r[f.image], number: r[f.number], tier: r[f.tier], rarity: r[f.rarity], cls,
+      odds: r[f.odds], qty: r[f.qty], lang: r[f.lang] || undefined, setId: set.id, setName: set.name,
+      classLabel: d.classes.label[cls], classOdds: set.rates[cls] || 0, sell: d.classes.sell[cls],
+    };
+  });
+}
+
+const norm = t => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+let binderMore = null; // charge la suite du classeur quand on approche du bas
+window.addEventListener('scroll', () => binderMore?.(), { passive: true });
+window.addEventListener('resize', () => binderMore?.(), { passive: true });
+
 function drawBinder() {
   const cards = state.binderCards;
+  if (!cards) return;
   const owned = cards.filter(c => c.qty > 0).length;
   const doubles = cards.reduce((s, c) => s + Math.max(0, c.qty - 1), 0);
   const gain = cards.reduce((s, c) => s + Math.max(0, c.qty - 1) * c.sell, 0);
-  const shown = cards.filter(c => ({ all: true, owned: c.qty > 0, missing: c.qty === 0, doubles: c.qty > 1 }[state.filter]));
+  const q = norm(state.binderSearch).trim();
+  const shown = cards.filter(c => ({ all: true, owned: c.qty > 0, missing: c.qty === 0, doubles: c.qty > 1 }[state.filter])
+    && (!q || norm(c.name).includes(q)));
   $('#binder').innerHTML = `
     <div class="binder-head">
-      <div class="binder-stats"><b>${owned}</b> / ${cards.length} cartes · ${doubles} double${doubles > 1 ? 's' : ''}</div>
+      <div class="binder-stats"><b>${fmt(owned)}</b> / ${fmt(cards.length)} cartes · ${fmt(doubles)} double${doubles > 1 ? 's' : ''}</div>
       <button class="btn" data-action="sell" ${gain ? '' : 'disabled'}>Revendre les doubles ${coinIcon('pokepieces', true)}+${fmt(gain)}</button>
     </div>
     <div class="filters chips">${[['all', 'Toutes'], ['owned', 'Possédées'], ['missing', 'Manquantes'], ['doubles', 'Doubles']]
       .map(([k, l]) => `<button class="chip ${state.filter === k ? 'active' : ''}" data-action="filter" data-filter="${k}">${l}</button>`).join('')}</div>
-    <div class="grid">${shown.map(c => c.qty > 0
-      ? `<button data-action="zoom" data-id="${esc(c.id)}">${cardHTML(c, { qty: c.qty })}</button>`
-      : `<div>${cardHTML(c, { missing: true })}</div>`).join('') || '<p class="empty">Rien ici.</p>'}</div>`;
+    ${q ? `<p class="small binder-count">${fmt(shown.length)} carte${shown.length > 1 ? 's' : ''} trouvée${shown.length > 1 ? 's' : ''}</p>` : ''}
+    <div class="grid" id="binder-grid"></div>
+    <div id="binder-more"></div>`;
+  // Affichage progressif : 120 cartes à la fois, la suite arrive quand on descend
+  const grid = $('#binder-grid');
+  let i = 0, lastSet = null;
+  const CHUNK = 120;
+  const more = () => {
+    const html = [];
+    for (const end = Math.min(i + CHUNK, shown.length); i < end; i++) {
+      const c = shown[i];
+      if (state.binderAll && c.setId !== lastSet) { lastSet = c.setId; html.push(`<h3 class="grid-set">${esc(c.setName)}</h3>`); }
+      html.push(`<button data-action="zoom" data-id="${esc(c.id)}">${cardHTML(c, { qty: c.qty, low: true, dim: c.qty === 0 })}</button>`);
+    }
+    grid.insertAdjacentHTML('beforeend', html.join(''));
+  };
+  if (!shown.length) grid.innerHTML = '<p class="empty">Rien ici.</p>';
+  more();
+  const sentinel = $('#binder-more');
+  binderMore = () => {
+    if (!sentinel.isConnected) { binderMore = null; return; }
+    while (i < shown.length && sentinel.getBoundingClientRect().top < innerHeight + 1200) more();
+  };
+  binderMore();
 }
 
 // ---------- Classement ----------
@@ -593,7 +643,7 @@ function showZoom(c) {
       <div class="flip-back">${backInfo}</div>
     </div>
     <div class="zoom-info"><h3>${esc(c.name)}</h3><span class="tier-tag tier-${c.tier}">${esc(c.rarity || TIER[c.tier])}</span>
-    <p>n°${esc(c.number)}${c.qty ? ` · ${c.qty} exemplaire${c.qty > 1 ? 's' : ''}` : ''}</p>
+    <p>${c.setName ? `${esc(c.setName)} · ` : ''}n°${esc(c.number)}${c.qty ? ` · ${c.qty} exemplaire${c.qty > 1 ? 's' : ''}` : c.qty === 0 ? ' · pas encore obtenue' : ''}</p>
     <p class="small">Touche la carte pour voir ses chances au dos</p></div></div>`;
 }
 zoom.addEventListener('pointermove', e => {
@@ -625,6 +675,7 @@ document.addEventListener('click', async e => {
   if (a === 'open10') return openPack(el.dataset.set, true, 10);
   if (a === 'serie') { state.shopSerie = el.dataset.serie; renderSeries(); return renderSets(); }
   if (a === 'rates') return showRates(el.dataset.set);
+  if (a === 'see-cards') { state.binderSet = el.dataset.set; state.filter = 'all'; state.binderSearch = ''; location.hash = '#/classeur'; return; }
   if (a === 'close-zoom') { zoom.hidden = true; return; }
   if (a === 'flip-card') { el.classList.toggle('flipped'); return; }
   if (a === 'zoom-card') return showZoom(opening.cards.find(c => c.id === el.dataset.id));
@@ -635,7 +686,7 @@ document.addEventListener('click', async e => {
     if (!sellArmed) { sellArmed = true; el.textContent = 'Confirmer la revente ?'; setTimeout(() => { sellArmed = false; }, 3000); return; }
     sellArmed = false;
     try {
-      const r = await api('/api/sell-doubles', { setId: state.binderSet });
+      const r = await api('/api/sell-doubles', state.binderSet === 'all' ? {} : { setId: state.binderSet });
       setBalance('pokepieces', r.pokepieces);
       toast(`${r.sold} double${r.sold > 1 ? 's' : ''} revendu${r.sold > 1 ? 's' : ''} : +${fmt(r.gained)} Poképièces`);
       viewBinder();

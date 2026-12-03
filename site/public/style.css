@@ -466,3 +466,16 @@ h2 { font-size: 18px; margin: 28px 0 12px; }
 .multi-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 4px; }
 @media (min-width: 700px) { .multi-row { grid-template-columns: repeat(10, 1fr); } }
 .multi-row .card .new-badge { display: none; }
+
+/* ---------- Classeur : toutes les cartes, recherche, cartes non obtenues ---------- */
+.binder-search {
+  width: 100%; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg2);
+  color: var(--text); font: inherit; margin-bottom: 14px; outline: none;
+}
+.binder-search:focus { border-color: #7c83ff; }
+.binder-count { color: var(--muted); font-size: 13px; margin: -6px 0 10px; }
+.grid-set { grid-column: 1 / -1; margin: 14px 0 2px; font-size: 15px; color: var(--muted); }
+.grid-set:first-child { margin-top: 0; }
+.card.dim img { filter: grayscale(1) brightness(.55); opacity: .5; }
+.card.dim { box-shadow: none; }
+.btn-cards { grid-column: 1 / -1; font-size: 14px; padding: 9px; }

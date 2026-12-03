@@ -4,6 +4,7 @@
 //  - pokepieces = Poképièces (boosters du site)
 // Le bot Discord passe par /api/bot/* avec la clé BOT_SECRET.
 import http from 'node:http';
+import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -321,12 +322,17 @@ function announce(user, cards) {
 // ---------- HTTP ----------
 function send(res, status, body, headers = {}) {
   const isJson = typeof body !== 'string' && !Buffer.isBuffer(body);
+  let out = isJson ? JSON.stringify(body) : body;
+  // Les grosses réponses (catalogue complet…) sont compressées si le navigateur l'accepte
+  const gzip = out.length > 4096 && /\bgzip\b/.test(res.req?.headers['accept-encoding'] || '');
+  if (gzip) out = zlib.gzipSync(out);
   res.writeHead(status, {
     'content-type': isJson ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
     'cache-control': 'no-store',
+    ...(gzip ? { 'content-encoding': 'gzip', vary: 'Accept-Encoding' } : {}),
     ...headers,
   });
-  res.end(isJson ? JSON.stringify(body) : body);
+  res.end(out);
 }
 
 function redirect(res, location, headers = {}) {
@@ -560,6 +566,18 @@ const routes = {
 
   'GET /api/collection': (req, res, url) => {
     const u = requireUser(req);
+    if (url.searchParams.get('set') === 'all') {
+      // Toutes les extensions : format compact (une ligne par carte), le navigateur reconstruit les cartes
+      const qty = new Map(q.ownedAll.all(u.id).map(r => [r.card_id, r.qty]));
+      return send(res, 200, {
+        all: true,
+        classes: { label: CLASS_LABEL, sell: SELL_VALUE },
+        sets: catalog.sets.map(s => ({ id: s.id, name: s.name, rates: Object.fromEntries(s.rates.map(r => [r.cls, r.chance])) })),
+        fields: ['id', 'name', 'image', 'number', 'tier', 'rarity', 'set', 'cls', 'odds', 'qty', 'lang'],
+        cards: catalog.sets.flatMap((s, si) => s.cards.map(c =>
+          [c.id, c.name, c.image, c.number, c.tier, c.rarity, si, c.cls, +c.odds.toPrecision(4), qty.get(c.id) || 0, c.lang || 0])),
+      });
+    }
     const set = SET.get(url.searchParams.get('set'));
     if (!set) throw new HttpError(400, 'Extension inconnue');
     const qty = new Map(q.ownedAll.all(u.id).map(r => [r.card_id, r.qty]));
