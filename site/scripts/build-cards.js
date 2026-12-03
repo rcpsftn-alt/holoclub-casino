@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classFromRarity, CLASS_TIER, SUBSETS } from '../economy.js';
+import { fixOldRares } from './rares-anciennes.js';
 
 const API = 'https://api.tcgdex.net/v2';
 const OUT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'cards.json');
@@ -107,6 +108,11 @@ for (const id of ids) {
   }
   sets.push(s);
 }
+
+// Vieilles extensions : TCGdex ne distingue pas les rares holo, on les retrouve (voir rares-anciennes.js)
+process.stdout.write('Rares holo des vieilles extensions… ');
+const old = await fixOldRares(sets, get, mapLimit);
+console.log(`${old.checked} rares vérifiées`);
 
 // 3. Vérifie que chaque image existe vraiment (l'API annonce parfois des images absentes du CDN).
 //    Image française absente -> image anglaise ; aucune image -> carte retirée des boosters (noImage).

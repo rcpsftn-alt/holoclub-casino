@@ -71,7 +71,8 @@ const REVERSE = { C: 55, U: 33, R: 10, RH: 2, SH: 0 };
 
 const ERAS = {
   // Wizards (Set de base, Jungle, Neo…) : 11 cartes, une rare sur trois est holo
-  wotc: { label: '11 cartes · 1 rare', slots: [...times(7, C), ...times(3, U), { R: 67, RH: 33 }] },
+  // (Neo Revelation, Neo Destiny : un Pokémon Brillant peut remplacer la rare, environ 1 booster sur 50)
+  wotc: { label: '11 cartes · 1 rare', slots: [...times(7, C), ...times(3, U), { R: 67, RH: 33, UR: 2 }] },
   // e-Card : 9 cartes avec une reverse
   ecard: { label: '9 cartes · 1 reverse · 1 rare', slots: [...times(5, C), ...times(2, U), REVERSE, { R: 67, RH: 33 }] },
   // POP : petits boosters de 4 cartes
