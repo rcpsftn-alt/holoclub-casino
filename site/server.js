@@ -1,0 +1,634 @@
+// HoloClub — serveur du site. Node 22+, zéro dépendance.
+// Le site est la seule source de vérité pour les deux monnaies et les cartes :
+//  - coins      = CasinoCoins (casino Discord)
+//  - pokepieces = Poképièces (boosters du site)
+// Le bot Discord passe par /api/bot/* avec la clé BOT_SECRET.
+import http from 'node:http';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  START_COINS, DAILY_COINS, START_POKE, DAILY_POKE, DAILY_COOLDOWN_MS, CONVERT_RATE, CONVERT_MIN,
+  SELL_VALUE, TIER_LABEL, PACKS, drawPack,
+} from './economy.js';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+for (const envFile of [path.join(ROOT, '.env'), path.join(ROOT, '..', '.env')]) {
+  if (fs.existsSync(envFile)) { process.loadEnvFile(envFile); break; }
+}
+
+const PORT = Number(process.env.PORT || 3000);
+const PUBLIC_URL = (process.env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
+const CLIENT_ID = process.env.DISCORD_CLIENT_ID || '';
+const CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || '';
+const BOT_SECRET = process.env.BOT_SECRET || '';
+const WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL || '';
+const DEV_LOGIN = process.env.DEV_LOGIN === '1';
+const SECURE_COOKIE = PUBLIC_URL.startsWith('https://');
+const SESSION_DAYS = 30;
+
+if (!BOT_SECRET || BOT_SECRET.length < 24) {
+  console.warn('⚠️  BOT_SECRET absent ou trop court (24 caractères min.) : l\'API du bot est désactivée.');
+}
+
+// ---------- Cartes ----------
+const CARDS_FILE = path.join(ROOT, 'data', 'cards.json');
+if (!fs.existsSync(CARDS_FILE)) {
+  console.error('Pas de data/cards.json. Lance "npm run cards" (vraies cartes TCGdex) ou "npm run demo-cards".');
+  process.exit(1);
+}
+const catalog = JSON.parse(fs.readFileSync(CARDS_FILE, 'utf8'));
+const CARD = new Map();       // id -> carte
+const SET = new Map();        // id -> extension
+const BY_TIER = new Map();    // setId -> { C: [], U: [], ... }
+for (const set of catalog.sets) {
+  SET.set(set.id, set);
+  const tiers = { C: [], U: [], R: [], H: [], X: [] };
+  for (const c of set.cards) {
+    c.setId = set.id;
+    CARD.set(c.id, c);
+    tiers[c.tier].push(c);
+  }
+  BY_TIER.set(set.id, tiers);
+}
+console.log(`Catalogue : ${SET.size} extensions, ${CARD.size} cartes`);
+
+// ---------- Base de données ----------
+fs.mkdirSync(path.join(ROOT, 'data'), { recursive: true });
+const db = new DatabaseSync(path.join(ROOT, 'data', 'holoclub.db'));
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    discord_id TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    avatar TEXT,
+    coins INTEGER NOT NULL CHECK (coins >= 0),
+    pokepieces INTEGER NOT NULL DEFAULT 0 CHECK (pokepieces >= 0),
+    last_daily INTEGER NOT NULL DEFAULT 0,
+    last_daily_poke INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    expires INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS owned (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    card_id TEXT NOT NULL,
+    qty INTEGER NOT NULL,
+    PRIMARY KEY (user_id, card_id)
+  );
+  CREATE TABLE IF NOT EXISTS ledger (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    delta INTEGER NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'cc',
+    reason TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS pulls (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    card_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+`);
+
+// Migration d'une base créée avant les Poképièces : on ajoute les colonnes manquantes.
+{
+  const has = (table, col) => db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === col);
+  if (!has('users', 'pokepieces')) {
+    db.exec(`ALTER TABLE users ADD COLUMN pokepieces INTEGER NOT NULL DEFAULT 0 CHECK (pokepieces >= 0);
+             ALTER TABLE users ADD COLUMN last_daily_poke INTEGER NOT NULL DEFAULT 0;`);
+    db.prepare('UPDATE users SET pokepieces = ?').run(START_POKE);
+    console.log(`Migration : Poképièces ajoutées (${START_POKE} par joueur existant).`);
+  }
+  if (!has('ledger', 'currency')) db.exec(`ALTER TABLE ledger ADD COLUMN currency TEXT NOT NULL DEFAULT 'cc'`);
+}
+
+const q = {
+  userById: db.prepare('SELECT * FROM users WHERE id = ?'),
+  userByDiscord: db.prepare('SELECT * FROM users WHERE discord_id = ?'),
+  insertUser: db.prepare('INSERT INTO users (discord_id, name, avatar, coins, pokepieces, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+  updateProfile: db.prepare('UPDATE users SET name = ?, avatar = ? WHERE id = ?'),
+  addCoins: db.prepare('UPDATE users SET coins = coins + ? WHERE id = ? AND coins + ? >= 0'),
+  addPoke: db.prepare('UPDATE users SET pokepieces = pokepieces + ? WHERE id = ? AND pokepieces + ? >= 0'),
+  setDaily: db.prepare('UPDATE users SET last_daily = ? WHERE id = ?'),
+  setDailyPoke: db.prepare('UPDATE users SET last_daily_poke = ? WHERE id = ?'),
+  ledger: db.prepare('INSERT INTO ledger (user_id, delta, currency, reason, created_at) VALUES (?, ?, ?, ?, ?)'),
+  session: db.prepare('SELECT user_id FROM sessions WHERE token = ? AND expires > ?'),
+  insertSession: db.prepare('INSERT INTO sessions (token, user_id, expires) VALUES (?, ?, ?)'),
+  deleteSession: db.prepare('DELETE FROM sessions WHERE token = ?'),
+  purgeSessions: db.prepare('DELETE FROM sessions WHERE expires < ?'),
+  addCard: db.prepare(`INSERT INTO owned (user_id, card_id, qty) VALUES (?, ?, 1)
+                       ON CONFLICT (user_id, card_id) DO UPDATE SET qty = qty + 1`),
+  ownedAll: db.prepare('SELECT card_id, qty FROM owned WHERE user_id = ?'),
+  ownedDoubles: db.prepare('SELECT card_id, qty FROM owned WHERE user_id = ? AND qty > 1'),
+  setQty: db.prepare('UPDATE owned SET qty = ? WHERE user_id = ? AND card_id = ?'),
+  insertPull: db.prepare('INSERT INTO pulls (user_id, card_id, created_at) VALUES (?, ?, ?)'),
+  feed: db.prepare(`SELECT p.card_id, p.created_at, u.name FROM pulls p JOIN users u ON u.id = p.user_id
+                    ORDER BY p.id DESC LIMIT 20`),
+  topCoins: db.prepare('SELECT name, avatar, discord_id, coins FROM users ORDER BY coins DESC LIMIT 10'),
+  topCards: db.prepare(`SELECT u.name, u.avatar, u.discord_id, COUNT(o.card_id) AS distinct_cards
+                        FROM users u JOIN owned o ON o.user_id = u.id
+                        GROUP BY u.id ORDER BY distinct_cards DESC LIMIT 10`),
+};
+
+function tx(fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try { const r = fn(); db.exec('COMMIT'); return r; }
+  catch (e) { db.exec('ROLLBACK'); throw e; }
+}
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+// Change un solde de façon atomique. Refuse si le solde deviendrait négatif.
+// currency : 'cc' (CasinoCoins) ou 'pp' (Poképièces).
+function changeCoins(userId, delta, reason, currency = 'cc') {
+  const stmt = { cc: q.addCoins, pp: q.addPoke }[currency];
+  if (!stmt) throw new Error(`Monnaie inconnue : ${currency}`);
+  const r = stmt.run(delta, userId, delta);
+  if (r.changes === 0) throw new HttpError(400, currency === 'pp' ? 'Pas assez de Poképièces' : 'Pas assez de CasinoCoins');
+  q.ledger.run(userId, delta, currency, reason, Date.now());
+}
+
+function findOrCreateUser({ discordId, name, avatar }) {
+  return tx(() => {
+    let user = q.userByDiscord.get(discordId);
+    if (user) {
+      if (user.name !== name || user.avatar !== avatar) q.updateProfile.run(name, avatar, user.id);
+    } else {
+      const r = q.insertUser.run(discordId, name, avatar, START_COINS, START_POKE, Date.now());
+      const id = Number(r.lastInsertRowid);
+      q.ledger.run(id, START_COINS, 'cc', 'bienvenue', Date.now());
+      q.ledger.run(id, START_POKE, 'pp', 'bienvenue', Date.now());
+    }
+    return q.userByDiscord.get(discordId);
+  });
+}
+
+function publicUser(u) {
+  return {
+    name: u.name,
+    avatar: u.avatar,
+    discordId: u.discord_id,
+    coins: u.coins,
+    pokepieces: u.pokepieces,
+    nextDaily: Math.max(0, u.last_daily + DAILY_COOLDOWN_MS - Date.now()),
+    nextDailyPoke: Math.max(0, u.last_daily_poke + DAILY_COOLDOWN_MS - Date.now()),
+  };
+}
+
+// Deux dailies indépendants : 'casino' (CasinoCoins, sur Discord) et 'poke' (Poképièces, sur le site)
+const DAILIES = {
+  casino: { field: 'last_daily', set: q.setDaily, amount: DAILY_COINS, currency: 'cc' },
+  poke: { field: 'last_daily_poke', set: q.setDailyPoke, amount: DAILY_POKE, currency: 'pp' },
+};
+function claimDaily(userId, kind = 'casino') {
+  const d = DAILIES[kind];
+  return tx(() => {
+    const u = q.userById.get(userId);
+    const wait = u[d.field] + DAILY_COOLDOWN_MS - Date.now();
+    if (wait > 0) throw new HttpError(429, `Daily déjà pris. Reviens dans ${formatWait(wait)}.`);
+    d.set.run(Date.now(), userId);
+    changeCoins(userId, d.amount, `daily:${kind}`, d.currency);
+    return q.userById.get(userId);
+  });
+}
+
+function formatWait(ms) {
+  const total = Math.ceil(ms / 60_000);
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return h ? `${h} h${m ? ` ${m} min` : ""}` : `${m} min`;
+}
+
+// ---------- Temps réel (SSE) : les soldes se mettent à jour quand le bot change les coins ----------
+const listeners = new Map(); // userId -> Set<res>
+function notify(userId) {
+  const set = listeners.get(userId);
+  if (!set) return;
+  const u = q.userById.get(userId);
+  const p = publicUser(u);
+  const data = `data: ${JSON.stringify({ coins: p.coins, pokepieces: p.pokepieces, nextDailyPoke: p.nextDailyPoke })}\n\n`;
+  for (const res of set) res.write(data);
+}
+
+// ---------- Annonce Discord des grosses cartes ----------
+function announce(user, cards) {
+  if (!WEBHOOK_URL) return;
+  const big = cards.filter(c => c.tier === 'X');
+  if (!big.length) return;
+  const embeds = big.slice(0, 3).map(c => ({
+    title: `✨ ${c.name}`,
+    description: `**${user.name}** vient de tirer une carte **${TIER_LABEL.X}** (${SET.get(c.setId).name}) !`,
+    color: 0xf5c542,
+    image: c.image ? { url: `${c.image}/high.webp` } : undefined,
+    url: PUBLIC_URL,
+  }));
+  fetch(WEBHOOK_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'HoloClub', embeds }),
+  }).catch(e => console.warn('Webhook Discord :', e.message));
+}
+
+// ---------- HTTP ----------
+function send(res, status, body, headers = {}) {
+  const isJson = typeof body !== 'string' && !Buffer.isBuffer(body);
+  res.writeHead(status, {
+    'content-type': isJson ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+    'cache-control': 'no-store',
+    ...headers,
+  });
+  res.end(isJson ? JSON.stringify(body) : body);
+}
+
+function redirect(res, location, headers = {}) {
+  res.writeHead(302, { location, ...headers });
+  res.end();
+}
+
+async function readJson(req) {
+  if (!(req.headers['content-type'] || '').includes('application/json')) {
+    throw new HttpError(415, 'JSON attendu');
+  }
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 10_000) throw new HttpError(413, 'Requête trop grosse');
+    chunks.push(chunk);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString() || '{}'); }
+  catch { throw new HttpError(400, 'JSON invalide'); }
+}
+
+function cookies(req) {
+  const out = {};
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+function cookie(name, value, maxAge) {
+  return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${SECURE_COOKIE ? '; Secure' : ''}`;
+}
+
+function currentUser(req) {
+  const token = cookies(req).sid;
+  if (!token) return null;
+  const s = q.session.get(token, Date.now());
+  return s ? q.userById.get(s.user_id) : null;
+}
+
+function requireUser(req) {
+  const u = currentUser(req);
+  if (!u) throw new HttpError(401, 'Connecte-toi avec Discord');
+  return u;
+}
+
+function startSession(res, user, to = '/') {
+  const token = crypto.randomBytes(32).toString('base64url');
+  q.insertSession.run(token, user.id, Date.now() + SESSION_DAYS * 86_400_000);
+  redirect(res, to, { 'set-cookie': cookie('sid', token, SESSION_DAYS * 86_400) });
+}
+
+function requireBot(req) {
+  if (!BOT_SECRET || BOT_SECRET.length < 24) throw new HttpError(503, 'API bot désactivée');
+  const given = Buffer.from((req.headers.authorization || '').replace(/^Bearer /, ''));
+  const expected = Buffer.from(BOT_SECRET);
+  if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
+    throw new HttpError(401, 'Clé du bot invalide');
+  }
+}
+
+function cardOut(c, extra = {}) {
+  return { id: c.id, name: c.name, image: c.image, number: c.number, tier: c.tier, rarity: c.rarity, setId: c.setId, ...extra };
+}
+
+function botUser(discordId) {
+  if (!/^\d{5,25}$/.test(String(discordId))) throw new HttpError(400, 'discordId invalide');
+  const u = q.userByDiscord.get(String(discordId));
+  if (!u) throw new HttpError(404, 'Compte introuvable');
+  return u;
+}
+
+// Comme botUser, mais crée le compte au premier passage sur le casino (pas besoin d'aller sur le site).
+// Le bot envoie le pseudo et l'avatar Discord du joueur.
+function botAccount(body) {
+  const discordId = String(body.discordId);
+  if (!/^\d{5,25}$/.test(discordId)) throw new HttpError(400, 'discordId invalide');
+  const existing = q.userByDiscord.get(discordId);
+  const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 32) : existing?.name || 'Joueur';
+  const avatar = typeof body.avatar === 'string' && /^https:\/\/cdn\.discordapp\.com\/[\w./?=&-]{1,200}$/.test(body.avatar)
+    ? body.avatar : existing?.avatar ?? null;
+  return findOrCreateUser({ discordId, name, avatar });
+}
+
+function amountOf(body) {
+  const n = Number(body.amount);
+  if (!Number.isInteger(n) || n <= 0 || n > 10_000_000) throw new HttpError(400, 'Montant invalide');
+  return n;
+}
+
+const oauthStates = new Map(); // state -> expiration
+
+const routes = {
+  // --- Connexion Discord ---
+  'GET /auth/discord': (req, res) => {
+    if (!CLIENT_ID || !CLIENT_SECRET) return send(res, 500, 'Discord OAuth non configuré (DISCORD_CLIENT_ID / DISCORD_CLIENT_SECRET).');
+    const state = crypto.randomBytes(16).toString('hex');
+    oauthStates.set(state, Date.now() + 10 * 60_000);
+    const url = new URL('https://discord.com/oauth2/authorize');
+    url.search = new URLSearchParams({
+      client_id: CLIENT_ID,
+      response_type: 'code',
+      redirect_uri: `${PUBLIC_URL}/auth/callback`,
+      scope: 'identify',
+      state,
+      prompt: 'none',
+    });
+    redirect(res, url.toString());
+  },
+
+  'GET /auth/callback': async (req, res, url) => {
+    const code = url.searchParams.get('code');
+    const state = url.searchParams.get('state');
+    const exp = oauthStates.get(state);
+    oauthStates.delete(state);
+    if (!code || !exp || exp < Date.now()) return redirect(res, '/?erreur=connexion');
+
+    const tokenRes = await fetch('https://discord.com/api/oauth2/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: CLIENT_ID,
+        client_secret: CLIENT_SECRET,
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: `${PUBLIC_URL}/auth/callback`,
+      }),
+    });
+    if (!tokenRes.ok) return redirect(res, '/?erreur=connexion');
+    const { access_token } = await tokenRes.json();
+    const meRes = await fetch('https://discord.com/api/users/@me', { headers: { authorization: `Bearer ${access_token}` } });
+    if (!meRes.ok) return redirect(res, '/?erreur=connexion');
+    const me = await meRes.json();
+    const avatar = me.avatar
+      ? `https://cdn.discordapp.com/avatars/${me.id}/${me.avatar}.png?size=128`
+      : `https://cdn.discordapp.com/embed/avatars/${Number(BigInt(me.id) >> 22n) % 6}.png`;
+    const user = findOrCreateUser({ discordId: me.id, name: me.global_name || me.username, avatar });
+    startSession(res, user);
+  },
+
+  // Connexion de test, sans Discord (uniquement si DEV_LOGIN=1)
+  'GET /auth/dev': (req, res, url) => {
+    if (!DEV_LOGIN) return send(res, 404, 'Introuvable');
+    const name = (url.searchParams.get('name') || 'Testeur').slice(0, 32);
+    const discordId = url.searchParams.get('id') || String(100000 + [...name].reduce((s, ch) => s * 31 + ch.charCodeAt(0), 7) % 900000);
+    const user = findOrCreateUser({ discordId, name, avatar: null });
+    startSession(res, user);
+  },
+
+  'POST /auth/logout': (req, res) => {
+    const token = cookies(req).sid;
+    if (token) q.deleteSession.run(token);
+    send(res, 200, { ok: true }, { 'set-cookie': cookie('sid', '', 0) });
+  },
+
+  // --- Site ---
+  'GET /api/config': (req, res) => {
+    send(res, 200, { devLogin: DEV_LOGIN, discordLogin: Boolean(CLIENT_ID && CLIENT_SECRET) });
+  },
+
+  'GET /api/me': (req, res) => {
+    const u = currentUser(req);
+    send(res, u ? 200 : 401, u ? publicUser(u) : { error: 'non connecté' });
+  },
+
+  'GET /api/sets': (req, res) => {
+    const u = currentUser(req);
+    const owned = new Set(u ? q.ownedAll.all(u.id).map(r => r.card_id) : []);
+    const packs = Object.entries(PACKS).map(([key, p]) => ({ key, name: p.name, price: p.price }));
+    send(res, 200, {
+      packs,
+      convert: { rate: CONVERT_RATE, min: CONVERT_MIN },
+      dailyPoke: DAILY_POKE,
+      sets: catalog.sets.map(s => ({
+        id: s.id, name: s.name, logo: s.logo, symbol: s.symbol, total: s.cards.length,
+        owned: s.cards.filter(c => owned.has(c.id)).length,
+        cover: s.cards.find(c => c.tier === 'X' && c.image)?.image || s.cards.find(c => c.image)?.image || null,
+      })),
+    });
+  },
+
+  'POST /api/open': async (req, res) => {
+    const u = requireUser(req);
+    const body = await readJson(req);
+    const set = SET.get(body.setId);
+    const pack = PACKS[body.pack];
+    if (!set) throw new HttpError(400, 'Extension inconnue');
+    if (!pack) throw new HttpError(400, 'Booster inconnu');
+
+    const result = tx(() => {
+      changeCoins(u.id, -pack.price, `booster:${set.id}:${body.pack}`, 'pp');
+      const before = new Set(q.ownedAll.all(u.id).map(r => r.card_id));
+      const cards = drawPack(BY_TIER.get(set.id), body.pack);
+      const out = [];
+      for (const c of cards) {
+        q.addCard.run(u.id, c.id);
+        if (c.tier === 'H' || c.tier === 'X') q.insertPull.run(u.id, c.id, Date.now());
+        out.push(cardOut(c, { isNew: !before.has(c.id) }));
+        before.add(c.id);
+      }
+      return { cards: out, pokepieces: q.userById.get(u.id).pokepieces };
+    });
+    notify(u.id);
+    announce(u, result.cards);
+    send(res, 200, result);
+  },
+
+  'GET /api/collection': (req, res, url) => {
+    const u = requireUser(req);
+    const set = SET.get(url.searchParams.get('set'));
+    if (!set) throw new HttpError(400, 'Extension inconnue');
+    const qty = new Map(q.ownedAll.all(u.id).map(r => [r.card_id, r.qty]));
+    send(res, 200, {
+      set: { id: set.id, name: set.name, logo: set.logo },
+      cards: set.cards.map(c => cardOut(c, { qty: qty.get(c.id) || 0, sell: SELL_VALUE[c.tier] })),
+    });
+  },
+
+  // Revend tous les doubles (on garde toujours 1 exemplaire)
+  'POST /api/sell-doubles': async (req, res) => {
+    const u = requireUser(req);
+    const body = await readJson(req);
+    const result = tx(() => {
+      let sold = 0, gained = 0;
+      for (const row of q.ownedDoubles.all(u.id)) {
+        const c = CARD.get(row.card_id);
+        if (!c || (body.setId && c.setId !== body.setId)) continue;
+        const extra = row.qty - 1;
+        sold += extra;
+        gained += extra * SELL_VALUE[c.tier];
+        q.setQty.run(1, u.id, row.card_id);
+      }
+      if (gained > 0) changeCoins(u.id, gained, 'revente doubles', 'pp');
+      return { sold, gained, pokepieces: q.userById.get(u.id).pokepieces };
+    });
+    notify(u.id);
+    send(res, 200, result);
+  },
+
+  // Daily du site : en Poképièces (le daily en CasinoCoins se prend sur Discord avec /daily)
+  'POST /api/daily': (req, res) => {
+    const u = requireUser(req);
+    const after = claimDaily(u.id, 'poke');
+    notify(u.id);
+    send(res, 200, { gained: DAILY_POKE, ...publicUser(after) });
+  },
+
+  // Conversion à sens unique : CasinoCoins -> Poképièces
+  'POST /api/convert': async (req, res) => {
+    const u = requireUser(req);
+    const body = await readJson(req);
+    const n = Number(body.amount);
+    if (!Number.isInteger(n) || n < CONVERT_MIN || n > 10_000_000) {
+      throw new HttpError(400, `Convertis au moins ${CONVERT_MIN} CasinoCoins`);
+    }
+    const gained = Math.floor(n / CONVERT_RATE);
+    const spent = gained * CONVERT_RATE; // on ne prend que ce qui se convertit en entier
+    const after = tx(() => {
+      changeCoins(u.id, -spent, 'conversion', 'cc');
+      changeCoins(u.id, gained, 'conversion', 'pp');
+      return q.userById.get(u.id);
+    });
+    notify(u.id);
+    send(res, 200, { spent, gained, ...publicUser(after) });
+  },
+
+  'GET /api/leaderboard': (req, res) => {
+    send(res, 200, { coins: q.topCoins.all(), cards: q.topCards.all() });
+  },
+
+  'GET /api/feed': (req, res) => {
+    send(res, 200, q.feed.all().map(r => {
+      const c = CARD.get(r.card_id);
+      return c ? { ...cardOut(c), by: r.name, at: r.created_at } : null;
+    }).filter(Boolean));
+  },
+
+  'GET /api/events': (req, res) => {
+    const u = requireUser(req);
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+    res.write(`data: ${JSON.stringify({ coins: u.coins, pokepieces: u.pokepieces })}\n\n`);
+    if (!listeners.has(u.id)) listeners.set(u.id, new Set());
+    listeners.get(u.id).add(res);
+    const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
+    req.on('close', () => { clearInterval(ping); listeners.get(u.id)?.delete(res); });
+  },
+
+  // --- API du bot Discord (Authorization: Bearer BOT_SECRET) ---
+  'GET /api/bot/user': (req, res, url) => {
+    requireBot(req);
+    const id = url.searchParams.get('discordId');
+    const u = /^\d{5,25}$/.test(id || '') ? q.userByDiscord.get(id) : null;
+    send(res, 200, u ? { linked: true, ...publicUser(u) } : { linked: false });
+  },
+
+  // Crée le compte si besoin (premier passage sur le casino) et renvoie les soldes
+  'POST /api/bot/account': async (req, res) => {
+    requireBot(req);
+    const u = botAccount(await readJson(req));
+    send(res, 200, { linked: true, ...publicUser(u) });
+  },
+
+  'POST /api/bot/debit': async (req, res) => {
+    requireBot(req);
+    const body = await readJson(req);
+    const u = botAccount(body);
+    const amount = amountOf(body);
+    tx(() => changeCoins(u.id, -amount, `casino:${String(body.reason || 'mise').slice(0, 40)}`));
+    notify(u.id);
+    send(res, 200, { coins: q.userById.get(u.id).coins });
+  },
+
+  'POST /api/bot/credit': async (req, res) => {
+    requireBot(req);
+    const body = await readJson(req);
+    const u = botUser(body.discordId);
+    const amount = amountOf(body);
+    tx(() => changeCoins(u.id, amount, `casino:${String(body.reason || 'gain').slice(0, 40)}`));
+    notify(u.id);
+    send(res, 200, { coins: q.userById.get(u.id).coins });
+  },
+
+  'POST /api/bot/daily': async (req, res) => {
+    requireBot(req);
+    const body = await readJson(req);
+    const u = botAccount(body);
+    const after = claimDaily(u.id, 'casino');
+    notify(u.id);
+    send(res, 200, { gained: DAILY_COINS, ...publicUser(after) });
+  },
+
+  'GET /api/bot/leaderboard': (req, res) => {
+    requireBot(req);
+    send(res, 200, { coins: q.topCoins.all() });
+  },
+};
+
+// ---------- Fichiers statiques ----------
+const PUBLIC_DIR = path.join(ROOT, 'public');
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.json': 'application/json', '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json',
+};
+function serveStatic(req, res, url) {
+  let rel = decodeURIComponent(url.pathname);
+  if (rel === '/') rel = '/index.html';
+  const file = path.normalize(path.join(PUBLIC_DIR, rel));
+  if (!file.startsWith(PUBLIC_DIR + path.sep)) return send(res, 403, 'Interdit');
+  fs.stat(file, (err, st) => {
+    if (err || !st.isFile()) {
+      // Application d'une seule page : on renvoie index.html
+      return fs.createReadStream(path.join(PUBLIC_DIR, 'index.html'))
+        .on('open', () => res.writeHead(200, { 'content-type': MIME['.html'] })).pipe(res);
+    }
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'public, max-age=300' });
+    fs.createReadStream(file).pipe(res);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, PUBLIC_URL);
+  const handler = routes[`${req.method} ${url.pathname}`];
+  try {
+    if (handler) return await handler(req, res, url);
+    if (req.method === 'GET' && !url.pathname.startsWith('/api/')) return serveStatic(req, res, url);
+    send(res, 404, { error: 'Introuvable' });
+  } catch (e) {
+    if (!(e instanceof HttpError)) console.error(e);
+    if (!res.headersSent) send(res, e.status || 500, { error: e instanceof HttpError ? e.message : 'Erreur serveur' });
+  }
+});
+
+setInterval(() => {
+  q.purgeSessions.run(Date.now());
+  for (const [s, exp] of oauthStates) if (exp < Date.now()) oauthStates.delete(s);
+}, 3_600_000).unref();
+
+server.listen(PORT, () => {
+  console.log(`HoloClub en ligne sur ${PUBLIC_URL} (port ${PORT})${DEV_LOGIN ? ' — connexion de test active' : ''}`);
+});

@@ -1,0 +1,13 @@
+{
+  "name": "holoclub-site",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Site HoloClub : ouverture de boosters Pokémon avec les coins gagnés au casino Discord",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server.js",
+    "cards": "node scripts/build-cards.js",
+    "demo-cards": "node scripts/demo-cards.js"
+  }
+}

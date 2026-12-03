@@ -1,0 +1,505 @@
+// HoloClub — interface. JavaScript natif, aucune librairie.
+const $ = (sel, el = document) => el.querySelector(sel);
+const app = $('#app');
+const TIER = { C: 'Commune', U: 'Peu commune', R: 'Rare', H: 'Holo', X: 'Ultra rare' };
+const fmt = n => n.toLocaleString('fr-FR');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+
+const state = { me: null, config: {}, sets: [], packs: [], convert: { rate: 20, min: 20 }, dailyPoke: 0, binderSet: null, filter: 'all', shown: { coins: 0, pokepieces: 0 } };
+
+// Deux monnaies : coins = CasinoCoins (casino Discord), pokepieces = Poképièces (boosters)
+const CUR = {
+  coins: { label: 'CasinoCoins', icon: 'C', cls: 'cc' },
+  pokepieces: { label: 'Poképièces', icon: 'P', cls: 'pp' },
+};
+const coinIcon = (key, small = false) => `<span class="coin ${CUR[key].cls}${small ? ' sm' : ''}">${CUR[key].icon}</span>`;
+
+// ---------- API ----------
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} : {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401 && state.me) { state.me = null; render(); }
+    throw new Error(data.error || 'Erreur');
+  }
+  return data;
+}
+
+function toast(msg, err = false) {
+  const t = document.createElement('div');
+  t.className = 'toast' + (err ? ' err' : '');
+  t.textContent = msg;
+  $('#toasts').append(t);
+  setTimeout(() => t.remove(), 3200);
+}
+
+// ---------- Soldes (animés, mis à jour en direct par le bot Discord) ----------
+function setBalance(key, value) {
+  if (value === undefined) return;
+  const from = state.shown[key];
+  state.me[key] = value;
+  const el = $(`#val-${key}`);
+  if (!el) { state.shown[key] = value; return; }
+  if (from === value) return;
+  const pill = el.closest('.coins');
+  pill.classList.remove('bump'); void pill.offsetWidth; pill.classList.add('bump');
+  const start = performance.now();
+  const step = now => {
+    const k = Math.min(1, (now - start) / 600);
+    const v = Math.round(from + (value - from) * (1 - (1 - k) ** 3));
+    el.textContent = fmt(v);
+    state.shown[key] = v;
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+  refreshBuyButtons();
+  refreshConvert();
+}
+
+let events;
+function listen() {
+  events?.close();
+  events = new EventSource('/api/events');
+  events.onmessage = e => {
+    const d = JSON.parse(e.data);
+    if (!state.me) return;
+    for (const key of ['coins', 'pokepieces']) {
+      if (d[key] === undefined || d[key] === state.me[key]) continue;
+      const diff = d[key] - state.me[key];
+      if (diff > 0 && !document.hidden) toast(`+${fmt(diff)} ${CUR[key].label}`);
+      setBalance(key, d[key]);
+    }
+    if (d.nextDailyPoke !== undefined) state.me.nextDailyPoke = d.nextDailyPoke;
+  };
+}
+
+// ---------- Cartes ----------
+function cardHTML(c, { missing = false, qty = 0, isNew = false } = {}) {
+  if (missing) return `<div class="card missing"><span class="num">${esc(c.number)}</span></div>`;
+  const inner = c.image
+    ? `<img src="${esc(c.image)}/high.webp" alt="${esc(c.name)}" loading="lazy" draggable="false" data-name="${esc(c.name)}" data-num="${esc(c.number)}" data-rarity="${esc(c.rarity)}">`
+    : placeholder(c);
+  return `<div class="card tier-${c.tier}">${inner}${qty > 1 ? `<span class="qty">×${qty}</span>` : ''}${isNew ? '<span class="new-badge">NEW</span>' : ''}</div>`;
+}
+function placeholder(c) {
+  return `<div class="ph"><b>${esc(c.name)}</b><div class="ph-ball"></div><small><span>${esc(c.rarity)}</span><span>#${esc(c.number)}</span></small></div>`;
+}
+// Image introuvable : on affiche une carte de remplacement
+document.addEventListener('error', e => {
+  const img = e.target;
+  if (img.tagName === 'IMG' && img.parentElement?.classList.contains('card')) {
+    img.outerHTML = placeholder({ name: img.dataset.name, number: img.dataset.num, rarity: img.dataset.rarity });
+  }
+}, true);
+
+// ---------- Rendu ----------
+const ICONS = {
+  shop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M5 8h14M10 3l-1 5M14 3l1 5"/></svg>',
+  binder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="9" rx="1.5"/><rect x="3" y="15" width="7" height="6" rx="1.5"/><rect x="14" y="15" width="7" height="6" rx="1.5"/></svg>',
+  board: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4zM17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/></svg>',
+};
+const LOGO = '<svg class="logo-mark" viewBox="0 0 64 64"><use href="#mark"/></svg>';
+const DEFS = `<svg width="0" height="0" style="position:absolute"><defs>
+  <linearGradient id="holoStroke" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7cf7ff"/><stop offset=".5" stop-color="#b98cff"/><stop offset="1" stop-color="#ff8fd0"/></linearGradient>
+  <symbol id="mark" viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="none" stroke="url(#holoStroke)" stroke-width="5"/><path d="M12 32h40" stroke="url(#holoStroke)" stroke-width="5"/><circle cx="32" cy="32" r="6" fill="#0b0d1a" stroke="url(#holoStroke)" stroke-width="4"/></symbol>
+</defs></svg>`;
+
+function avatarHTML(u, cls = 'avatar') {
+  if (u.avatar) return `<img class="${cls}" src="${esc(u.avatar)}" alt="">`;
+  return `<span class="${cls}" style="display:inline-grid;place-items:center;font-weight:900">${esc((u.name || '?')[0].toUpperCase())}</span>`;
+}
+
+function route() { return (location.hash.replace('#/', '') || 'boutique'); }
+
+function render() {
+  if (!state.me) return renderLogin();
+  const r = route();
+  app.innerHTML = `${DEFS}
+    <header class="topbar">
+      <div class="logo">${LOGO}<span>HoloClub</span></div>
+      <div class="top-right">
+        <div class="balances">
+          <div class="coins pp" title="Poképièces : pour ouvrir des boosters">${coinIcon('pokepieces')}<span id="val-pokepieces">${fmt(state.shown.pokepieces)}</span></div>
+          <div class="coins cc" title="CasinoCoins : pour jouer au casino Discord">${coinIcon('coins')}<span id="val-coins">${fmt(state.shown.coins)}</span></div>
+        </div>
+        <button class="avatar-btn" data-action="logout" title="Se déconnecter">${avatarHTML(state.me)}</button>
+      </div>
+    </header>
+    <nav class="tabbar">
+      ${[['boutique', 'Boutique', 'shop'], ['classeur', 'Classeur', 'binder'], ['classement', 'Classement', 'board']]
+        .map(([k, l, i]) => `<a href="#/${k}" class="tab ${r === k ? 'active' : ''}" style="text-decoration:none">${ICONS[i]}${l}</a>`).join('')}
+    </nav>
+    <main id="view"></main>`;
+  setBalance('coins', state.me.coins);
+  setBalance('pokepieces', state.me.pokepieces);
+  ({ boutique: viewShop, classeur: viewBinder, classement: viewBoard }[r] || viewShop)();
+}
+
+function renderLogin() {
+  const err = new URLSearchParams(location.search).get('erreur');
+  app.innerHTML = `${DEFS}
+    <div class="login"><div class="login-box">
+      <div class="logo">${LOGO}<span>HoloClub</span></div>
+      <div class="login-fan"><div class="mini"></div><div class="mini"></div><div class="mini"></div></div>
+      <p>Ouvre des boosters Pokémon avec tes Poképièces.<br>Tu joues au casino Discord ? Convertis tes CasinoCoins ici.</p>
+      ${state.config.discordLogin ? `<a class="btn btn-discord" href="/auth/discord" style="text-decoration:none">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M20.3 4.4A19.6 19.6 0 0 0 15.4 3l-.6 1.3a18 18 0 0 0-5.6 0L8.6 3a19.6 19.6 0 0 0-4.9 1.5C.6 9.1-.3 13.7.1 18.2a19.8 19.8 0 0 0 6 3l1.3-2.1a12.8 12.8 0 0 1-2-1l.5-.4a14.1 14.1 0 0 0 12.2 0l.5.4c-.6.4-1.3.7-2 1l1.3 2.1a19.7 19.7 0 0 0 6-3c.5-5.2-.8-9.8-3.6-13.8zM8.5 15.5c-1.2 0-2.2-1.1-2.2-2.4s1-2.4 2.2-2.4 2.2 1.1 2.2 2.4-1 2.4-2.2 2.4zm7 0c-1.2 0-2.2-1.1-2.2-2.4s1-2.4 2.2-2.4 2.2 1.1 2.2 2.4-1 2.4-2.2 2.4z"/></svg>
+        Se connecter avec Discord</a>` : '<p class="small">Connexion Discord pas encore configurée sur le serveur.</p>'}
+      ${err ? '<p class="small" style="color:#ff8fa8;margin-top:14px">La connexion a échoué, réessaie.</p>' : ''}
+      ${state.config.devLogin ? `<form class="dev-login" onsubmit="location.href='/auth/dev?name='+encodeURIComponent(this.n.value);return false">
+        <input name="n" placeholder="Pseudo de test" maxlength="32" required><button class="btn">Test</button></form>
+        <p class="small">Mode test actif (DEV_LOGIN=1)</p>` : ''}
+    </div></div>`;
+}
+
+// ---------- Boutique ----------
+async function viewShop() {
+  const v = $('#view');
+  v.innerHTML = `<h1>Boutique</h1><p class="sub">Choisis une extension et ouvre un booster avec tes Poképièces.</p>
+    <div id="daily"></div><div id="convert"></div><div id="sets" class="sets"></div>
+    <h2>Dernières belles cartes</h2><div id="feed" class="feed"></div>`;
+  const [{ sets, packs, convert, dailyPoke }, feed] = await Promise.all([api('/api/sets'), api('/api/feed')]);
+  Object.assign(state, { sets, packs, convert, dailyPoke });
+  renderDaily();
+  renderConvert();
+  $('#sets').innerHTML = sets.map(s => `
+    <article class="set">
+      <div class="set-art">
+        ${s.cover ? `<img class="cover" src="${esc(s.cover)}/low.webp" alt="" loading="lazy">` : ''}
+        ${s.logo ? `<img class="set-logo" src="${esc(s.logo)}" alt="${esc(s.name)}">` : `<div class="set-name-big">${esc(s.name)}</div>`}
+      </div>
+      <div class="set-body">
+        <div class="set-title">${esc(s.name)}<small>${s.owned} / ${s.total}</small></div>
+        <div class="progress"><i style="width:${(s.owned / s.total * 100).toFixed(1)}%"></i></div>
+        <div class="buy">${packs.map(p => `
+          <button class="btn ${p.key === 'premium' ? 'btn-gold' : 'btn-holo'}" data-action="open" data-set="${esc(s.id)}" data-pack="${p.key}" data-price="${p.price}">
+            ${esc(p.name)}<small>${coinIcon('pokepieces')}${fmt(p.price)}</small></button>`).join('')}
+        </div>
+      </div>
+    </article>`).join('');
+  refreshBuyButtons();
+  $('#feed').innerHTML = feed.length
+    ? feed.map(c => `<div class="feed-item">${cardHTML(c)}<b>${esc(c.name)}</b>par ${esc(c.by)}</div>`).join('')
+    : '<p class="empty">Personne n\'a encore tiré de carte Holo. À toi de jouer !</p>';
+}
+
+function renderDaily() {
+  const el = $('#daily');
+  if (!el) return;
+  const ready = state.me.nextDailyPoke <= 0;
+  const h = Math.ceil(state.me.nextDailyPoke / 3_600_000);
+  el.innerHTML = `
+    <div class="daily">
+      <div class="daily-ico">🎁</div>
+      <div class="daily-text"><b>Récompense du jour</b><span>${ready ? `${fmt(state.dailyPoke)} Poképièces t'attendent` : `Reviens dans ${h} h`}</span></div>
+      <button class="btn btn-gold" data-action="daily" ${ready ? '' : 'disabled'}>${ready ? 'Récupérer' : 'Pris'}</button>
+    </div>`;
+}
+
+// Conversion à sens unique : CasinoCoins -> Poképièces
+function renderConvert() {
+  const el = $('#convert');
+  if (!el) return;
+  const { rate, min } = state.convert;
+  el.innerHTML = `
+    <form class="convert" data-form="convert">
+      <div class="convert-head">
+        <b>Convertir mes CasinoCoins</b>
+        <span>${rate} ${coinIcon('coins', true)} = 1 ${coinIcon('pokepieces', true)} · sens unique</span>
+      </div>
+      <div class="convert-row">
+        <label class="convert-input">${coinIcon('coins')}
+          <input id="convert-amount" type="number" inputmode="numeric" min="${min}" step="${rate}" placeholder="${min}" aria-label="CasinoCoins à convertir">
+        </label>
+        <button type="button" class="chip" data-action="convert-max">Max</button>
+        <span class="convert-arrow">→</span>
+        <span class="convert-out">${coinIcon('pokepieces')}<b id="convert-out">0</b></span>
+        <button class="btn btn-holo" id="convert-go" disabled>Convertir</button>
+      </div>
+    </form>
+    <div class="casino-hint">🎰 <span>Des CasinoCoins en plus ? Joue au casino sur Discord : <code>/slots</code> <code>/blackjack</code> <code>/roulette</code> <code>/daily</code></span></div>`;
+  $('#convert-amount').addEventListener('input', refreshConvert);
+  refreshConvert();
+}
+
+function refreshConvert() {
+  const input = $('#convert-amount');
+  if (!input || !state.me) return;
+  const n = Math.floor(Number(input.value) || 0);
+  const out = Math.floor(n / state.convert.rate);
+  $('#convert-out').textContent = fmt(out);
+  $('#convert-go').disabled = n < state.convert.min || n > state.me.coins || out < 1;
+}
+
+function refreshBuyButtons() {
+  document.querySelectorAll('[data-action="open"]').forEach(b => { b.disabled = Number(b.dataset.price) > state.me.pokepieces; });
+}
+
+// ---------- Classeur ----------
+async function viewBinder() {
+  const v = $('#view');
+  if (!state.sets.length) Object.assign(state, await api('/api/sets'));
+  state.binderSet ||= state.sets[0]?.id;
+  v.innerHTML = `<h1>Classeur</h1>
+    <div class="chips">${state.sets.map(s => `<button class="chip ${s.id === state.binderSet ? 'active' : ''}" data-action="binder-set" data-set="${esc(s.id)}">${esc(s.name)}</button>`).join('')}</div>
+    <div id="binder"><p class="empty">Chargement…</p></div>`;
+  const { cards } = await api(`/api/collection?set=${encodeURIComponent(state.binderSet)}`);
+  state.binderCards = cards;
+  drawBinder();
+}
+
+function drawBinder() {
+  const cards = state.binderCards;
+  const owned = cards.filter(c => c.qty > 0).length;
+  const doubles = cards.reduce((s, c) => s + Math.max(0, c.qty - 1), 0);
+  const gain = cards.reduce((s, c) => s + Math.max(0, c.qty - 1) * c.sell, 0);
+  const shown = cards.filter(c => ({ all: true, owned: c.qty > 0, missing: c.qty === 0, doubles: c.qty > 1 }[state.filter]));
+  $('#binder').innerHTML = `
+    <div class="binder-head">
+      <div class="binder-stats"><b>${owned}</b> / ${cards.length} cartes · ${doubles} double${doubles > 1 ? 's' : ''}</div>
+      <button class="btn" data-action="sell" ${gain ? '' : 'disabled'}>Revendre les doubles ${coinIcon('pokepieces', true)}+${fmt(gain)}</button>
+    </div>
+    <div class="filters chips">${[['all', 'Toutes'], ['owned', 'Possédées'], ['missing', 'Manquantes'], ['doubles', 'Doubles']]
+      .map(([k, l]) => `<button class="chip ${state.filter === k ? 'active' : ''}" data-action="filter" data-filter="${k}">${l}</button>`).join('')}</div>
+    <div class="grid">${shown.map(c => c.qty > 0
+      ? `<button data-action="zoom" data-id="${esc(c.id)}">${cardHTML(c, { qty: c.qty })}</button>`
+      : `<div>${cardHTML(c, { missing: true })}</div>`).join('') || '<p class="empty">Rien ici.</p>'}</div>`;
+}
+
+// ---------- Classement ----------
+async function viewBoard() {
+  const v = $('#view');
+  v.innerHTML = '<h1>Classement</h1><p class="sub">Les plus riches et les meilleurs collectionneurs.</p><div class="boards" id="boards"></div>';
+  const { coins, cards } = await api('/api/leaderboard');
+  const list = (rows, val) => rows.length ? rows.map((r, i) => `
+    <div class="row"><span class="rank">${i + 1}</span>${avatarHTML(r)}<span class="name">${esc(r.name)}</span><span class="val">${val(r)}</span></div>`).join('')
+    : '<p class="empty">Personne pour l\'instant.</p>';
+  $('#boards').innerHTML = `
+    <section class="board"><h2>💰 Les plus riches du casino</h2>${list(coins, r => `${coinIcon('coins')}${fmt(r.coins)}`)}</section>
+    <section class="board"><h2>📚 Collectionneurs</h2>${list(cards, r => `${fmt(r.distinct_cards)} cartes`)}</section>`;
+}
+
+// ---------- Ouverture d'un booster ----------
+const ov = $('#opening');
+let opening = null;
+
+async function openPack(setId, packKey) {
+  const set = state.sets.find(s => s.id === setId);
+  const pack = state.packs.find(p => p.key === packKey);
+  let result;
+  try { result = await api('/api/open', { setId, pack: packKey }); }
+  catch (e) { return toast(e.message, true); }
+  setBalance('pokepieces', result.pokepieces);
+  opening = { set, pack, cards: result.cards, i: 0, revealed: false, setId, packKey };
+
+  ov.hidden = false;
+  ov.className = 'opening';
+  document.body.style.overflow = 'hidden';
+  $('.opening-stage', ov).innerHTML = `
+    <div class="pack ${packKey === 'premium' ? 'premium' : ''}" data-action="tear">
+      <div class="pack-top"></div>
+      <div class="pack-body">
+        <div class="pack-kind">${esc(pack.name)}</div>
+        ${set.logo ? `<img class="pack-logo" src="${esc(set.logo)}" alt="">` : `<div class="pack-name">${esc(set.name)}</div>`}
+        <div class="pack-ball"></div>
+      </div>
+    </div>`;
+  ov.querySelector('.recap')?.remove();
+  $('.opening-hint', ov).textContent = 'Touche le booster pour l\'ouvrir';
+  $('.opening-actions', ov).innerHTML = '';
+}
+
+function tear() {
+  const pack = $('.pack', ov);
+  if (!pack || pack.dataset.busy) return;
+  pack.dataset.busy = 1;
+  pack.classList.add('shake');
+  $('.opening-hint', ov).textContent = '';
+  setTimeout(() => { pack.classList.remove('shake'); pack.classList.add('torn'); }, 450);
+  setTimeout(() => {
+    pack.remove();
+    $('.opening-actions', ov).innerHTML = '<button class="btn" data-action="reveal-all">Tout révéler</button>';
+    dealCard();
+  }, 1250);
+}
+
+function dealCard() {
+  const c = opening.cards[opening.i];
+  opening.revealed = false;
+  ov.classList.remove('rare', 'ultra');
+  const glow = c.tier === 'X' || c.tier === 'H' ? `glow-${c.tier}` : '';
+  $('.opening-stage', ov).innerHTML = `
+    <div class="counter">${opening.i + 1} / ${opening.cards.length}</div>
+    <div class="flip enter ${glow} tier-${c.tier}" data-action="flip">
+      <div class="back"></div>
+      <div class="face">${cardHTML(c)}</div>
+    </div>`;
+  $('.opening-hint', ov).textContent = glow ? 'Ça brille… touche pour retourner' : 'Touche pour retourner';
+}
+
+function flip() {
+  const el = $('.flip', ov);
+  const c = opening.cards[opening.i];
+  if (!opening.revealed) {
+    opening.revealed = true;
+    el.classList.remove('enter');
+    el.classList.add('revealed');
+    $('.opening-hint', ov).innerHTML = `${esc(c.name)} · <span class="tier-tag tier-${c.tier}">${TIER[c.tier]}</span>${c.isNew ? ' · <b>Nouvelle !</b>' : ''}`;
+    if (c.tier === 'H') ov.classList.add('rare');
+    if (c.tier === 'X') { ov.classList.add('rare', 'ultra'); setTimeout(confetti, 350); }
+    return;
+  }
+  el.classList.add('leaving');
+  opening.i++;
+  setTimeout(() => (opening.i < opening.cards.length ? dealCard() : showRecap()), 260);
+}
+
+function showRecap() {
+  ov.classList.remove('rare', 'ultra');
+  ov.classList.add('recap-mode');
+  if (opening.cards.some(c => c.tier === 'X')) ov.classList.add('rare');
+  ov.querySelector('.recap')?.remove();
+  const recap = document.createElement('div');
+  recap.className = 'recap';
+  recap.innerHTML = opening.cards.map(c => `<div data-action="zoom-card" data-id="${esc(c.id)}">${cardHTML(c, { isNew: c.isNew })}</div>`).join('');
+  $('.opening-stage', ov).after(recap);
+  const news = opening.cards.filter(c => c.isNew).length;
+  $('.opening-hint', ov).textContent = news ? `${news} nouvelle${news > 1 ? 's' : ''} carte${news > 1 ? 's' : ''} dans ton classeur` : 'Que des doubles cette fois';
+  const can = state.me.pokepieces >= opening.pack.price;
+  $('.opening-actions', ov).innerHTML = `
+    <button class="btn ${opening.packKey === 'premium' ? 'btn-gold' : 'btn-holo'}" data-action="again" ${can ? '' : 'disabled'}>
+      Rouvrir · ${coinIcon('pokepieces', true)}${fmt(opening.pack.price)}</button>
+    <button class="btn" data-action="close-opening">Fermer</button>`;
+}
+
+function closeOpening() {
+  ov.hidden = true;
+  ov.querySelector('.recap')?.remove();
+  document.body.style.overflow = '';
+  opening = null;
+  if (route() === 'boutique') viewShop();
+  if (route() === 'classeur') viewBinder();
+}
+
+function confetti() {
+  const colors = ['#ffd25e', '#7cf7ff', '#ff8fd0', '#b98cff', '#ffffff'];
+  for (let i = 0; i < 70; i++) {
+    const s = document.createElement('i');
+    s.className = 'spark';
+    const a = Math.random() * Math.PI * 2, d = 120 + Math.random() * 260;
+    s.style.cssText = `left:50%;top:45%;background:${colors[i % colors.length]};--dx:${Math.cos(a) * d}px;--dy:${Math.sin(a) * d}px;--r:${Math.random() * 720}deg;animation-delay:${Math.random() * .15}s`;
+    ov.append(s);
+    setTimeout(() => s.remove(), 1500);
+  }
+}
+
+// ---------- Zoom avec effet 3D ----------
+const zoom = $('#zoom');
+function showZoom(c) {
+  zoom.hidden = false;
+  zoom.innerHTML = `<div class="zoom-inner">${cardHTML(c)}
+    <div class="zoom-info"><h3>${esc(c.name)}</h3><span class="tier-tag tier-${c.tier}">${TIER[c.tier]}</span>
+    <p>${esc(c.rarity)} · n°${esc(c.number)}${c.qty ? ` · ${c.qty} exemplaire${c.qty > 1 ? 's' : ''}` : ''}</p></div></div>`;
+}
+zoom.addEventListener('pointermove', e => {
+  const card = $('.card', zoom);
+  if (!card) return;
+  const r = card.getBoundingClientRect();
+  const x = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+  const y = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+  card.style.setProperty('--mx', `${x * 100}%`);
+  card.style.setProperty('--my', `${y * 100}%`);
+  card.style.transform = `rotateY(${(x - .5) * 24}deg) rotateX(${(.5 - y) * 24}deg)`;
+});
+zoom.addEventListener('click', e => { if (!e.target.closest('.card')) zoom.hidden = true; });
+
+// ---------- Clics ----------
+let sellArmed = false;
+document.addEventListener('click', async e => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const a = el.dataset.action;
+  if (a === 'open') return openPack(el.dataset.set, el.dataset.pack);
+  if (a === 'tear') return tear();
+  if (a === 'flip') return flip();
+  if (a === 'reveal-all') return showRecap();
+  if (a === 'close-opening') return closeOpening();
+  if (a === 'again') { const { setId, packKey } = opening; ov.classList.remove('recap-mode'); return openPack(setId, packKey); }
+  if (a === 'zoom-card') return showZoom(opening.cards.find(c => c.id === el.dataset.id));
+  if (a === 'zoom') return showZoom(state.binderCards.find(c => c.id === el.dataset.id));
+  if (a === 'binder-set') { state.binderSet = el.dataset.set; return viewBinder(); }
+  if (a === 'filter') { state.filter = el.dataset.filter; return drawBinder(); }
+  if (a === 'sell') {
+    if (!sellArmed) { sellArmed = true; el.textContent = 'Confirmer la revente ?'; setTimeout(() => { sellArmed = false; }, 3000); return; }
+    sellArmed = false;
+    try {
+      const r = await api('/api/sell-doubles', { setId: state.binderSet });
+      setBalance('pokepieces', r.pokepieces);
+      toast(`${r.sold} double${r.sold > 1 ? 's' : ''} revendu${r.sold > 1 ? 's' : ''} : +${fmt(r.gained)} Poképièces`);
+      viewBinder();
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
+  if (a === 'daily') {
+    try {
+      const r = await api('/api/daily', {});
+      state.me.nextDailyPoke = r.nextDailyPoke;
+      setBalance('pokepieces', r.pokepieces);
+      toast(`+${fmt(r.gained)} Poképièces !`);
+      renderDaily();
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
+  if (a === 'convert-max') {
+    const input = $('#convert-amount');
+    input.value = state.me.coins - (state.me.coins % state.convert.rate);
+    return refreshConvert();
+  }
+  if (a === 'logout') {
+    if (!el.dataset.armed) { el.dataset.armed = 1; toast('Touche encore ton avatar pour te déconnecter'); setTimeout(() => delete el.dataset.armed, 3000); return; }
+    await api('/auth/logout', {});
+    events?.close();
+    state.me = null;
+    render();
+  }
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { if (!zoom.hidden) zoom.hidden = true; else if (!ov.hidden) closeOpening(); }
+  if ((e.key === ' ' || e.key === 'Enter') && !ov.hidden && opening) {
+    e.preventDefault();
+    if ($('.pack', ov)) tear(); else if ($('.flip', ov)) flip();
+  }
+});
+
+document.addEventListener('submit', async e => {
+  if (e.target.dataset.form !== 'convert') return;
+  e.preventDefault();
+  const input = $('#convert-amount');
+  const btn = $('#convert-go');
+  btn.disabled = true;
+  try {
+    const r = await api('/api/convert', { amount: Math.floor(Number(input.value)) });
+    setBalance('coins', r.coins);
+    setBalance('pokepieces', r.pokepieces);
+    toast(`${fmt(r.spent)} CasinoCoins → +${fmt(r.gained)} Poképièces`);
+    input.value = '';
+  } catch (err) { toast(err.message, true); }
+  refreshConvert();
+});
+
+window.addEventListener('hashchange', render);
+
+// ---------- Démarrage ----------
+(async () => {
+  state.config = await api('/api/config').catch(() => ({}));
+  try {
+    state.me = await api('/api/me');
+    state.shown = { coins: state.me.coins, pokepieces: state.me.pokepieces };
+    if (location.search) history.replaceState(null, '', '/' + location.hash);
+    listen();
+  } catch { state.me = null; }
+  render();
+})();

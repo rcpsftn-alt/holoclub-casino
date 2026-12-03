@@ -1,0 +1,15 @@
+{
+  "name": "holoclub-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Bot casino Discord relié au site HoloClub",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node bot.js",
+    "deploy": "node deploy-commands.js"
+  },
+  "dependencies": {
+    "discord.js": "^14.28.1"
+  }
+}
