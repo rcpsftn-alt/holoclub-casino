@@ -55,7 +55,14 @@ start_site
 
 # 3. Bot HoloClub (seulement si le token est rempli et que le casino n'est pas le bot Lecaz)
 if grep -qE '^LECAZ_URL=.+' .env; then
-  BOT="non lancé : le casino est le bot Lecaz (il tourne à part)"
+  # Le casino, c'est Lecaz : le bot HoloClub reste juste en ligne (pastille violette, statut), sans commandes
+  if grep -qE '^DISCORD_TOKEN=.+' .env; then
+    (cd bot && exec node presence.js) >> "$LOGS/bot.log" 2>&1 &
+    pids+=($!)
+    BOT="en ligne en vitrine (le casino est le bot Lecaz)"
+  else
+    BOT="non lancé (DISCORD_TOKEN vide dans .env)"
+  fi
 elif grep -qE '^DISCORD_TOKEN=.+' .env; then
   (cd bot && exec node bot.js) >> "$LOGS/bot.log" 2>&1 &
   pids+=($!)
