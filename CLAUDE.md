@@ -16,6 +16,14 @@ Réponds en français.
   - `games.js` : logique pure des jeux (testable sans Discord). Retour joueur visé : environ 94 à 97 %.
   - Flux d'une partie : débit de la mise → jeu → crédit du gain.
 
+## Casino Lecaz (mode actuel)
+- Le casino utilisé est le bot Python **Lecaz** (autre projet, conversation « Bot Discord casino/gamble »), pas `bot/`.
+- Ses jetons = les CasinoCoins. Le site les lit et les débite via `holoclub_link.py` de Lecaz
+  (`127.0.0.1:8788`, jamais exposé par un tunnel, clé `LECAZ_SECRET` = `HOLOCLUB_SECRET` côté Lecaz).
+- Conversion : débit Lecaz d'abord, puis crédit des Poképièces ; remboursement Lecaz si le crédit échoue.
+- Sans `LECAZ_URL`/`LECAZ_SECRET`, le site retombe sur ses propres CasinoCoins (`users.coins`) et `bot/`.
+- Hébergement actuel : `scripts/heberger-mac.sh` (tunnel Cloudflare + site, adresse qui change à chaque lancement).
+
 ## Règles à respecter
 - Les boosters s'ouvrent uniquement sur le site, jamais sur Discord.
 - Tout tirage et tout calcul de coins se fait côté serveur (`crypto.randomInt`), jamais dans le navigateur.
@@ -32,6 +40,6 @@ cd bot && npm install && npm run deploy && npm start
 ```
 
 ## État au 03/12/2026
-- Testé : API du site, débits refusés si solde insuffisant, solde en direct (SSE), tous les jeux avec de faux appels Discord, interface (captures mobile et desktop).
-- Pas encore testé : vraie connexion OAuth Discord, bot sur un vrai serveur, téléchargement TCGdex réel.
+- Testé : connexion OAuth Discord réelle (en local), téléchargement TCGdex réel (6 extensions), API du site, débits refusés si solde insuffisant, solde en direct (SSE), tous les jeux avec de faux appels Discord, interface (captures mobile et desktop).
+- Pas encore testé : bot sur un vrai serveur Discord.
 - Idées suivantes : échanges et enchères entre joueurs, annonces des grosses cartes via webhook (déjà prévu avec DISCORD_WEBHOOK_URL), déploiement sur le VPS de Léo.

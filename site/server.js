@@ -28,6 +28,11 @@ const WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL || '';
 const DEV_LOGIN = process.env.DEV_LOGIN === '1';
 const SECURE_COOKIE = PUBLIC_URL.startsWith('https://');
 const SESSION_DAYS = 30;
+// Casino externe (bot Lecaz) : ses jetons sont les CasinoCoins. Sans ces deux variables,
+// le site garde ses propres CasinoCoins (colonne users.coins) comme avant.
+const LECAZ_URL = (process.env.LECAZ_URL || '').replace(/\/$/, '');
+const LECAZ_SECRET = process.env.LECAZ_SECRET || '';
+const LECAZ = Boolean(LECAZ_URL && LECAZ_SECRET.length >= 24);
 
 if (!BOT_SECRET || BOT_SECRET.length < 24) {
   console.warn('⚠️  BOT_SECRET absent ou trop court (24 caractères min.) : l\'API du bot est désactivée.');
@@ -43,6 +48,8 @@ const catalog = JSON.parse(fs.readFileSync(CARDS_FILE, 'utf8'));
 const CARD = new Map();       // id -> carte
 const SET = new Map();        // id -> extension
 const BY_TIER = new Map();    // setId -> { C: [], U: [], ... }
+// Une extension sans carte ferait planter les tirages : on l'écarte
+catalog.sets = catalog.sets.filter(s => s.cards?.length);
 for (const set of catalog.sets) {
   SET.set(set.id, set);
   const tiers = { C: [], U: [], R: [], H: [], X: [] };
@@ -217,8 +224,46 @@ function notify(userId) {
   if (!set) return;
   const u = q.userById.get(userId);
   const p = publicUser(u);
-  const data = `data: ${JSON.stringify({ coins: p.coins, pokepieces: p.pokepieces, nextDailyPoke: p.nextDailyPoke })}\n\n`;
+  // Avec Lecaz, les CasinoCoins ne sont pas ici : le navigateur les relit via /api/me
+  const data = `data: ${JSON.stringify({ ...(LECAZ ? {} : { coins: p.coins }), pokepieces: p.pokepieces, nextDailyPoke: p.nextDailyPoke })}\n\n`;
   for (const res of set) res.write(data);
+}
+
+// ---------- CasinoCoins chez Lecaz (le bot casino) ----------
+async function lecaz(method, pathAndQuery, body) {
+  let r;
+  try {
+    r = await fetch(LECAZ_URL + pathAndQuery, {
+      method,
+      headers: { authorization: `Bearer ${LECAZ_SECRET}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch {
+    throw new HttpError(503, 'Le casino Lecaz ne répond pas, réessaie dans un instant.');
+  }
+  const text = await r.text();
+  let data = {};
+  try { data = JSON.parse(text); } catch { data = { error: text.slice(0, 120) }; }
+  if (!r.ok) {
+    if (r.status === 401) {
+      console.error('Lecaz : clé refusée (LECAZ_SECRET différent de HOLOCLUB_SECRET ?)');
+      throw new HttpError(503, 'Le lien avec le casino est mal configuré.');
+    }
+    throw new HttpError(r.status >= 500 ? 503 : r.status, data.error || 'Erreur du casino');
+  }
+  return data;
+}
+
+// Solde de CasinoCoins d'un joueur : chez Lecaz si branché, sinon dans la base du site
+async function casinoCoins(u) {
+  if (!LECAZ) return u.coins;
+  try { return (await lecaz('GET', `/holoclub/balance?discordId=${encodeURIComponent(u.discord_id)}`)).coins; }
+  catch { return null; } // casino injoignable : le site reste utilisable pour les boosters
+}
+
+async function meOut(u) {
+  return { ...publicUser(u), coins: await casinoCoins(u), casino: LECAZ ? 'lecaz' : 'local' };
 }
 
 // ---------- Annonce Discord des grosses cartes ----------
@@ -411,9 +456,9 @@ const routes = {
     send(res, 200, { devLogin: DEV_LOGIN, discordLogin: Boolean(CLIENT_ID && CLIENT_SECRET) });
   },
 
-  'GET /api/me': (req, res) => {
+  'GET /api/me': async (req, res) => {
     const u = currentUser(req);
-    send(res, u ? 200 : 401, u ? publicUser(u) : { error: 'non connecté' });
+    send(res, u ? 200 : 401, u ? await meOut(u) : { error: 'non connecté' });
   },
 
   'GET /api/sets': (req, res) => {
@@ -504,21 +549,43 @@ const routes = {
     const body = await readJson(req);
     const n = Number(body.amount);
     if (!Number.isInteger(n) || n < CONVERT_MIN || n > 10_000_000) {
-      throw new HttpError(400, `Convertis au moins ${CONVERT_MIN} CasinoCoins`);
+      throw new HttpError(400, n > 10_000_000 ? 'Montant trop grand (10 000 000 max.)' : `Convertis au moins ${CONVERT_MIN} CasinoCoins`);
     }
     const gained = Math.floor(n / CONVERT_RATE);
     const spent = gained * CONVERT_RATE; // on ne prend que ce qui se convertit en entier
-    const after = tx(() => {
-      changeCoins(u.id, -spent, 'conversion', 'cc');
-      changeCoins(u.id, gained, 'conversion', 'pp');
-      return q.userById.get(u.id);
-    });
+
+    if (!LECAZ) {
+      const after = tx(() => {
+        changeCoins(u.id, -spent, 'conversion', 'cc');
+        changeCoins(u.id, gained, 'conversion', 'pp');
+        return q.userById.get(u.id);
+      });
+      notify(u.id);
+      return send(res, 200, { spent, gained, ...(await meOut(after)) });
+    }
+
+    // Avec Lecaz : 1) on débite les jetons au casino, 2) on crédite les Poképièces ici,
+    // 3) si l'étape 2 échoue, on rembourse les jetons.
+    const debit = await lecaz('POST', '/holoclub/debit', { discordId: u.discord_id, amount: spent, reason: 'conversion Poképièces' });
+    let after;
+    try {
+      after = tx(() => {
+        q.ledger.run(u.id, -spent, 'lecaz', 'conversion', Date.now()); // trace des jetons pris chez Lecaz
+        changeCoins(u.id, gained, 'conversion', 'pp');
+        return q.userById.get(u.id);
+      });
+    } catch (e) {
+      await lecaz('POST', '/holoclub/credit', { discordId: u.discord_id, amount: spent, reason: 'remboursement conversion' })
+        .catch(err => console.error(`REMBOURSEMENT LECAZ ÉCHOUÉ : ${u.discord_id} ${spent} jetons`, err.message));
+      throw e;
+    }
     notify(u.id);
-    send(res, 200, { spent, gained, ...publicUser(after) });
+    send(res, 200, { spent, gained, ...publicUser(after), coins: debit.coins, casino: 'lecaz' });
   },
 
   'GET /api/leaderboard': (req, res) => {
-    send(res, 200, { coins: q.topCoins.all(), cards: q.topCards.all() });
+    // Avec Lecaz, le classement des riches est celui du casino (/classement sur Discord)
+    send(res, 200, { coins: LECAZ ? null : q.topCoins.all(), cards: q.topCards.all() });
   },
 
   'GET /api/feed': (req, res) => {
@@ -531,7 +598,7 @@ const routes = {
   'GET /api/events': (req, res) => {
     const u = requireUser(req);
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
-    res.write(`data: ${JSON.stringify({ coins: u.coins, pokepieces: u.pokepieces })}\n\n`);
+    res.write(`data: ${JSON.stringify({ pokepieces: u.pokepieces, ...(LECAZ ? {} : { coins: u.coins }) })}\n\n`);
     if (!listeners.has(u.id)) listeners.set(u.id, new Set());
     listeners.get(u.id).add(res);
     const ping = setInterval(() => res.write(': ping\n\n'), 25_000);

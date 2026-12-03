@@ -2,7 +2,7 @@
 const $ = (sel, el = document) => el.querySelector(sel);
 const app = $('#app');
 const TIER = { C: 'Commune', U: 'Peu commune', R: 'Rare', H: 'Holo', X: 'Ultra rare' };
-const fmt = n => n.toLocaleString('fr-FR');
+const fmt = n => (n == null ? '—' : n.toLocaleString('fr-FR'));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 
 const state = { me: null, config: {}, sets: [], packs: [], convert: { rate: 20, min: 20 }, dailyPoke: 0, binderSet: null, filter: 'all', shown: { coins: 0, pokepieces: 0 } };
@@ -41,7 +41,13 @@ function setBalance(key, value) {
   const from = state.shown[key];
   state.me[key] = value;
   const el = $(`#val-${key}`);
-  if (!el) { state.shown[key] = value; return; }
+  if (value === null) { // casino injoignable
+    state.shown[key] = null;
+    if (el) el.textContent = '—';
+    refreshConvert();
+    return;
+  }
+  if (!el || from === null) { state.shown[key] = value; if (el) el.textContent = fmt(value); refreshBuyButtons(); refreshConvert(); return; }
   if (from === value) return;
   const pill = el.closest('.coins');
   pill.classList.remove('bump'); void pill.offsetWidth; pill.classList.add('bump');
@@ -122,7 +128,7 @@ function render() {
       <div class="top-right">
         <div class="balances">
           <div class="coins pp" title="Poképièces : pour ouvrir des boosters">${coinIcon('pokepieces')}<span id="val-pokepieces">${fmt(state.shown.pokepieces)}</span></div>
-          <div class="coins cc" title="CasinoCoins : pour jouer au casino Discord">${coinIcon('coins')}<span id="val-coins">${fmt(state.shown.coins)}</span></div>
+          <div class="coins cc" title="CasinoCoins : les jetons du casino Discord">${coinIcon('coins')}<span id="val-coins">${fmt(state.shown.coins)}</span></div>
         </div>
         <button class="avatar-btn" data-action="logout" title="Se déconnecter">${avatarHTML(state.me)}</button>
       </div>
@@ -230,7 +236,7 @@ function refreshConvert() {
   const n = Math.floor(Number(input.value) || 0);
   const out = Math.floor(n / state.convert.rate);
   $('#convert-out').textContent = fmt(out);
-  $('#convert-go').disabled = n < state.convert.min || n > state.me.coins || out < 1;
+  $('#convert-go').disabled = state.me.coins == null || n < state.convert.min || n > state.me.coins || out < 1;
 }
 
 function refreshBuyButtons() {
@@ -277,7 +283,7 @@ async function viewBoard() {
     <div class="row"><span class="rank">${i + 1}</span>${avatarHTML(r)}<span class="name">${esc(r.name)}</span><span class="val">${val(r)}</span></div>`).join('')
     : '<p class="empty">Personne pour l\'instant.</p>';
   $('#boards').innerHTML = `
-    <section class="board"><h2>💰 Les plus riches du casino</h2>${list(coins, r => `${coinIcon('coins')}${fmt(r.coins)}`)}</section>
+    ${coins ? `<section class="board"><h2>💰 Les plus riches du casino</h2>${list(coins, r => `${coinIcon('coins')}${fmt(r.coins)}`)}</section>` : ''}
     <section class="board"><h2>📚 Collectionneurs</h2>${list(cards, r => `${fmt(r.distinct_cards)} cartes`)}</section>`;
 }
 
@@ -454,6 +460,7 @@ document.addEventListener('click', async e => {
   }
   if (a === 'convert-max') {
     const input = $('#convert-amount');
+    if (state.me.coins == null) return;
     input.value = state.me.coins - (state.me.coins % state.convert.rate);
     return refreshConvert();
   }
@@ -491,6 +498,21 @@ document.addEventListener('submit', async e => {
 });
 
 window.addEventListener('hashchange', render);
+
+// Les CasinoCoins bougent au casino sur Discord : on relit le solde régulièrement
+async function refreshCasino() {
+  if (!state.me || document.hidden) return;
+  try {
+    const me = await api('/api/me');
+    if (me.coins !== state.me.coins) {
+      const diff = (me.coins ?? 0) - (state.me.coins ?? 0);
+      if (state.me.coins != null && me.coins != null && diff > 0) toast(`+${fmt(diff)} CasinoCoins`);
+      setBalance('coins', me.coins);
+    }
+  } catch { /* hors ligne : on réessaiera */ }
+}
+setInterval(refreshCasino, 20_000);
+document.addEventListener('visibilitychange', refreshCasino);
 
 // ---------- Démarrage ----------
 (async () => {

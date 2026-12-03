@@ -38,17 +38,24 @@ let ids = args.filter(a => !a.startsWith('--') && !/^\d+$/.test(a));
 const lastIdx = args.indexOf('--last');
 const last = lastIdx >= 0 ? Number(args[lastIdx + 1]) : 6;
 
-if (!ids.length) {
+// Sans liste précise : on part des plus récentes et on remonte jusqu'à en avoir `last` utilisables
+const auto = !ids.length;
+if (auto) {
   const all = await get(`${API}/sets`);
   // Les extensions de l'API sont rangées de la plus ancienne à la plus récente
-  ids = all.filter(s => (s.cardCount?.official || 0) >= 40 && !/^(tcgp|A\d|P-A)/i.test(s.id)).slice(-last).map(s => s.id);
+  ids = all.filter(s => (s.cardCount?.official || 0) >= 40 && !/^(tcgp|A\d|P-A)/i.test(s.id)).map(s => s.id).reverse();
 }
-console.log('Extensions :', ids.join(', '));
+const MIN_CARDS = 40; // une extension dont TCGdex n'a pas encore les images est ignorée
 
 const sets = [];
 for (const id of ids) {
+  if (auto && sets.length >= last) break;
   const s = await get(`${API}/sets/${id}`);
   const withImage = s.cards.filter(c => c.image);
+  if (withImage.length < MIN_CARDS) {
+    console.log(`${s.name} : ${withImage.length} cartes avec image, ignorée`);
+    continue;
+  }
   process.stdout.write(`${s.name} (${withImage.length} cartes)… `);
   const cards = await mapLimit(withImage, 8, async c => {
     const d = await get(`${API}/cards/${c.id}`);
@@ -58,6 +65,9 @@ for (const id of ids) {
   console.log(JSON.stringify(count));
   sets.push({ id: s.id, name: s.name, logo: s.logo ? `${s.logo}.webp` : null, symbol: s.symbol ? `${s.symbol}.webp` : null, cards });
 }
+
+if (auto) sets.reverse(); // de la plus ancienne à la plus récente, comme l'API
+if (!sets.length) throw new Error('Aucune extension utilisable, rien n\'a été écrit.');
 
 fs.mkdirSync(path.dirname(OUT), { recursive: true });
 fs.writeFileSync(OUT, JSON.stringify({ source: 'TCGdex', builtAt: new Date().toISOString(), sets }));

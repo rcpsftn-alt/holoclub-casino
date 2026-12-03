@@ -6,3 +6,4 @@ site/data/
 *.db
 *.db-wal
 *.db-shm
+logs/
