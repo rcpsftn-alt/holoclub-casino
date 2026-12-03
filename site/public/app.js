@@ -3,9 +3,16 @@ const $ = (sel, el = document) => el.querySelector(sel);
 const app = $('#app');
 const TIER = { C: 'Commune', U: 'Peu commune', R: 'Rare', H: 'Holo', X: 'Ultra rare' };
 const fmt = n => (n == null ? '—' : n.toLocaleString('fr-FR'));
+// Probabilité -> « 1 sur N » (ou « garantie »)
+function fmtOdds(p) {
+  if (!p) return '—';
+  if (p >= 0.995) return 'dans chaque booster';
+  const n = 1 / p;
+  return `1 booster sur ${n < 10 ? n.toLocaleString('fr-FR', { maximumFractionDigits: 1 }) : fmt(Math.round(n))}`;
+}
 const esc = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 
-const state = { me: null, config: {}, sets: [], packs: [], convert: { rate: 20, min: 20 }, dailyPoke: 0, binderSet: null, filter: 'all', shown: { coins: 0, pokepieces: 0 } };
+const state = { me: null, config: {}, sets: [], shopSerie: null, shopSearch: '', convert: { rate: 20, min: 20 }, dailyPoke: 0, binderSet: null, filter: 'all', shown: { coins: 0, pokepieces: 0 } };
 
 // Deux monnaies : coins = CasinoCoins (casino Discord), pokepieces = Poképièces (boosters)
 const CUR = {
@@ -164,31 +171,82 @@ function renderLogin() {
 async function viewShop() {
   const v = $('#view');
   v.innerHTML = `<h1>Boutique</h1><p class="sub">Choisis une extension et ouvre un booster avec tes Poképièces.</p>
-    <div id="daily"></div><div id="convert"></div><div id="sets" class="sets"></div>
+    <div id="daily"></div><div id="convert"></div>
+    <div class="shop-tools">
+      <input id="shop-search" type="search" placeholder="Chercher une extension…" value="${esc(state.shopSearch)}" aria-label="Chercher une extension">
+      <div id="series" class="chips"></div>
+    </div>
+    <div id="sets" class="sets"></div>
     <h2>Dernières belles cartes</h2><div id="feed" class="feed"></div>`;
-  const [{ sets, packs, convert, dailyPoke }, feed] = await Promise.all([api('/api/sets'), api('/api/feed')]);
-  Object.assign(state, { sets, packs, convert, dailyPoke });
+  const [{ sets, convert, dailyPoke }, feed] = await Promise.all([api('/api/sets'), api('/api/feed')]);
+  Object.assign(state, { sets, convert, dailyPoke });
+  state.shopSerie ||= sets[0]?.serie || 'all';
   renderDaily();
   renderConvert();
-  $('#sets').innerHTML = sets.map(s => `
+  renderSeries();
+  renderSets();
+  $('#shop-search').addEventListener('input', e => { state.shopSearch = e.target.value; renderSeries(); renderSets(); });
+  $('#feed').innerHTML = feed.length
+    ? feed.map(c => `<div class="feed-item">${cardHTML(c)}<b>${esc(c.name)}</b>par ${esc(c.by)}</div>`).join('')
+    : '<p class="empty">Personne n\'a encore tiré de grosse carte. À toi de jouer !</p>';
+}
+
+// Séries (Méga-Évolution, Écarlate et Violet…), de la plus récente à la plus ancienne
+function seriesList() {
+  const seen = new Map();
+  for (const s of state.sets) if (!seen.has(s.serie)) seen.set(s.serie, s.serieName || s.serie);
+  return [...seen];
+}
+
+function renderSeries() {
+  const el = $('#series');
+  if (!el) return;
+  if (state.shopSearch.trim()) { el.innerHTML = ''; return; }
+  el.innerHTML = seriesList().map(([id, name]) =>
+    `<button class="chip ${id === state.shopSerie ? 'active' : ''}" data-action="serie" data-serie="${esc(id)}">${esc(name)}</button>`).join('');
+}
+
+function renderSets() {
+  const el = $('#sets');
+  if (!el) return;
+  const q = state.shopSearch.trim().toLowerCase();
+  const shown = q
+    ? state.sets.filter(s => `${s.name} ${s.serieName}`.toLowerCase().includes(q))
+    : state.sets.filter(s => s.serie === state.shopSerie);
+  el.innerHTML = shown.map(s => `
     <article class="set">
       <div class="set-art">
         ${s.cover ? `<img class="cover" src="${esc(s.cover)}/low.webp" alt="" loading="lazy">` : ''}
-        ${s.logo ? `<img class="set-logo" src="${esc(s.logo)}" alt="${esc(s.name)}">` : `<div class="set-name-big">${esc(s.name)}</div>`}
+        ${s.logo ? `<img class="set-logo" src="${esc(s.logo)}" alt="${esc(s.name)}" loading="lazy">` : `<div class="set-name-big">${esc(s.name)}</div>`}
       </div>
       <div class="set-body">
         <div class="set-title">${esc(s.name)}<small>${s.owned} / ${s.total}</small></div>
         <div class="progress"><i style="width:${(s.owned / s.total * 100).toFixed(1)}%"></i></div>
-        <div class="buy">${packs.map(p => `
-          <button class="btn ${p.key === 'premium' ? 'btn-gold' : 'btn-holo'}" data-action="open" data-set="${esc(s.id)}" data-pack="${p.key}" data-price="${p.price}">
-            ${esc(p.name)}<small>${coinIcon('pokepieces')}${fmt(p.price)}</small></button>`).join('')}
+        <div class="set-meta">${esc(s.pack.label)}${s.releaseDate ? ` · ${esc(s.releaseDate.slice(0, 4))}` : ''}</div>
+        <div class="buy">
+          <button class="btn btn-holo" data-action="open" data-set="${esc(s.id)}" data-price="${s.pack.price}">
+            Ouvrir un booster<small>${coinIcon('pokepieces')}${fmt(s.pack.price)}</small></button>
+          <button class="btn btn-rates" data-action="rates" data-set="${esc(s.id)}" title="Taux de cette extension">%</button>
         </div>
       </div>
-    </article>`).join('');
+    </article>`).join('') || '<p class="empty">Aucune extension trouvée.</p>';
   refreshBuyButtons();
-  $('#feed').innerHTML = feed.length
-    ? feed.map(c => `<div class="feed-item">${cardHTML(c)}<b>${esc(c.name)}</b>par ${esc(c.by)}</div>`).join('')
-    : '<p class="empty">Personne n\'a encore tiré de carte Holo. À toi de jouer !</p>';
+}
+
+// Taux d'une extension (fenêtre)
+function showRates(setId) {
+  const s = state.sets.find(x => x.id === setId);
+  if (!s) return;
+  zoom.hidden = false;
+  zoom.innerHTML = `<div class="rates-box">
+    <h3>${esc(s.name)}</h3>
+    <p class="small">Booster : ${esc(s.pack.label)}. Les cartes sortent dans l'ordre, le hit en dernier.</p>
+    <table class="rates">
+      <thead><tr><th>Rareté</th><th>Cartes</th><th>Au moins une</th></tr></thead>
+      <tbody>${s.rates.map(r => `<tr><td><span class="cls cls-${r.cls}">${esc(r.label)}</span></td><td>${r.count}</td><td>${fmtOdds(r.chance)}</td></tr>`).join('')}</tbody>
+    </table>
+    <button class="btn" data-action="close-zoom">Fermer</button>
+  </div>`;
 }
 
 function renderDaily() {
@@ -249,8 +307,12 @@ async function viewBinder() {
   if (!state.sets.length) Object.assign(state, await api('/api/sets'));
   state.binderSet ||= state.sets[0]?.id;
   v.innerHTML = `<h1>Classeur</h1>
-    <div class="chips">${state.sets.map(s => `<button class="chip ${s.id === state.binderSet ? 'active' : ''}" data-action="binder-set" data-set="${esc(s.id)}">${esc(s.name)}</button>`).join('')}</div>
+    <label class="binder-pick">Extension
+      <select id="binder-set">${seriesList().map(([id, name]) => `<optgroup label="${esc(name)}">${state.sets.filter(s => s.serie === id)
+        .map(s => `<option value="${esc(s.id)}" ${s.id === state.binderSet ? 'selected' : ''}>${esc(s.name)} (${s.owned}/${s.total})</option>`).join('')}</optgroup>`).join('')}</select>
+    </label>
     <div id="binder"><p class="empty">Chargement…</p></div>`;
+  $('#binder-set').addEventListener('change', e => { state.binderSet = e.target.value; viewBinder(); });
   const { cards } = await api(`/api/collection?set=${encodeURIComponent(state.binderSet)}`);
   state.binderCards = cards;
   drawBinder();
@@ -291,23 +353,23 @@ async function viewBoard() {
 const ov = $('#opening');
 let opening = null;
 
-async function openPack(setId, packKey) {
+async function openPack(setId) {
   const set = state.sets.find(s => s.id === setId);
-  const pack = state.packs.find(p => p.key === packKey);
+  const pack = set.pack;
   let result;
-  try { result = await api('/api/open', { setId, pack: packKey }); }
+  try { result = await api('/api/open', { setId }); }
   catch (e) { return toast(e.message, true); }
   setBalance('pokepieces', result.pokepieces);
-  opening = { set, pack, cards: result.cards, i: 0, revealed: false, setId, packKey };
+  opening = { set, pack, cards: result.cards, i: 0, revealed: false, setId };
 
   ov.hidden = false;
   ov.className = 'opening';
   document.body.style.overflow = 'hidden';
   $('.opening-stage', ov).innerHTML = `
-    <div class="pack ${packKey === 'premium' ? 'premium' : ''}" data-action="tear">
+    <div class="pack" data-action="tear">
       <div class="pack-top"></div>
       <div class="pack-body">
-        <div class="pack-kind">${esc(pack.name)}</div>
+        <div class="pack-kind">Booster · ${pack.size} cartes</div>
         ${set.logo ? `<img class="pack-logo" src="${esc(set.logo)}" alt="">` : `<div class="pack-name">${esc(set.name)}</div>`}
         <div class="pack-ball"></div>
       </div>
@@ -375,7 +437,7 @@ function showRecap() {
   $('.opening-hint', ov).textContent = news ? `${news} nouvelle${news > 1 ? 's' : ''} carte${news > 1 ? 's' : ''} dans ton classeur` : 'Que des doubles cette fois';
   const can = state.me.pokepieces >= opening.pack.price;
   $('.opening-actions', ov).innerHTML = `
-    <button class="btn ${opening.packKey === 'premium' ? 'btn-gold' : 'btn-holo'}" data-action="again" ${can ? '' : 'disabled'}>
+    <button class="btn btn-holo" data-action="again" ${can ? '' : 'disabled'}>
       Rouvrir · ${coinIcon('pokepieces', true)}${fmt(opening.pack.price)}</button>
     <button class="btn" data-action="close-opening">Fermer</button>`;
 }
@@ -405,21 +467,38 @@ function confetti() {
 const zoom = $('#zoom');
 function showZoom(c) {
   zoom.hidden = false;
-  zoom.innerHTML = `<div class="zoom-inner">${cardHTML(c)}
-    <div class="zoom-info"><h3>${esc(c.name)}</h3><span class="tier-tag tier-${c.tier}">${TIER[c.tier]}</span>
-    <p>${esc(c.rarity)} · n°${esc(c.number)}${c.qty ? ` · ${c.qty} exemplaire${c.qty > 1 ? 's' : ''}` : ''}</p></div></div>`;
+  const backInfo = `
+    <div class="cb-logo">${LOGO}</div>
+    <b class="cb-name">${esc(c.name)}</b>
+    <span class="cls cls-${esc(c.cls)}">${esc(c.rarity || c.classLabel)}</span>
+    <dl>
+      <dt>Cette carte précise</dt><dd>${fmtOdds(c.odds)}</dd>
+      <dt>Une ${esc((c.classLabel || '').toLowerCase())}</dt><dd>${fmtOdds(c.classOdds)}</dd>
+      ${c.sell ? `<dt>Revente d'un double</dt><dd>${fmt(c.sell)} Poképièces</dd>` : ''}
+    </dl>
+    <small>${esc(c.setName || '')} · n°${esc(c.number)}${c.lang === 'en' ? ' · image anglaise' : ''}</small>`;
+  zoom.innerHTML = `<div class="zoom-inner">
+    <div class="flipcard" data-action="flip-card" title="Touche la carte pour voir ses chances">
+      <div class="flip-front">${cardHTML(c)}</div>
+      <div class="flip-back">${backInfo}</div>
+    </div>
+    <div class="zoom-info"><h3>${esc(c.name)}</h3><span class="tier-tag tier-${c.tier}">${esc(c.rarity || TIER[c.tier])}</span>
+    <p>n°${esc(c.number)}${c.qty ? ` · ${c.qty} exemplaire${c.qty > 1 ? 's' : ''}` : ''}</p>
+    <p class="small">Touche la carte pour voir ses chances au dos</p></div></div>`;
 }
 zoom.addEventListener('pointermove', e => {
-  const card = $('.card', zoom);
-  if (!card) return;
-  const r = card.getBoundingClientRect();
+  const flip = $('.flipcard', zoom);
+  if (!flip) return;
+  const r = flip.getBoundingClientRect();
   const x = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
   const y = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
-  card.style.setProperty('--mx', `${x * 100}%`);
-  card.style.setProperty('--my', `${y * 100}%`);
-  card.style.transform = `rotateY(${(x - .5) * 24}deg) rotateX(${(.5 - y) * 24}deg)`;
+  const card = $('.flip-front .card', zoom);
+  card?.style.setProperty('--mx', `${x * 100}%`);
+  card?.style.setProperty('--my', `${y * 100}%`);
+  flip.style.setProperty('--ry', `${(x - .5) * 24}deg`);
+  flip.style.setProperty('--rx', `${(.5 - y) * 24}deg`);
 });
-zoom.addEventListener('click', e => { if (!e.target.closest('.card')) zoom.hidden = true; });
+zoom.addEventListener('click', e => { if (!e.target.closest('.flipcard, .rates-box')) zoom.hidden = true; });
 
 // ---------- Clics ----------
 let sellArmed = false;
@@ -427,12 +506,16 @@ document.addEventListener('click', async e => {
   const el = e.target.closest('[data-action]');
   if (!el) return;
   const a = el.dataset.action;
-  if (a === 'open') return openPack(el.dataset.set, el.dataset.pack);
+  if (a === 'open') return openPack(el.dataset.set);
   if (a === 'tear') return tear();
   if (a === 'flip') return flip();
   if (a === 'reveal-all') return showRecap();
   if (a === 'close-opening') return closeOpening();
-  if (a === 'again') { const { setId, packKey } = opening; ov.classList.remove('recap-mode'); return openPack(setId, packKey); }
+  if (a === 'again') { const { setId } = opening; ov.classList.remove('recap-mode'); return openPack(setId); }
+  if (a === 'serie') { state.shopSerie = el.dataset.serie; renderSeries(); return renderSets(); }
+  if (a === 'rates') return showRates(el.dataset.set);
+  if (a === 'close-zoom') { zoom.hidden = true; return; }
+  if (a === 'flip-card') { el.classList.toggle('flipped'); return; }
   if (a === 'zoom-card') return showZoom(opening.cards.find(c => c.id === el.dataset.id));
   if (a === 'zoom') return showZoom(state.binderCards.find(c => c.id === el.dataset.id));
   if (a === 'binder-set') { state.binderSet = el.dataset.set; return viewBinder(); }

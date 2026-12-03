@@ -1,25 +1,31 @@
-// Télécharge les vraies cartes Pokémon (en français) depuis l'API gratuite TCGdex.
+// Télécharge toutes les extensions Pokémon (en français) depuis l'API gratuite TCGdex.
 // Usage :
-//   node scripts/build-cards.js              -> les 6 extensions les plus récentes
+//   node scripts/build-cards.js              -> toutes les extensions qui ont des boosters
 //   node scripts/build-cards.js sv08 sv09    -> extensions précises (ids TCGdex)
-//   node scripts/build-cards.js --last 10    -> les 10 plus récentes
+//
+// - Rareté exacte de chaque carte (via /rarities, quelques requêtes au lieu d'une par carte).
+// - Si une carte n'a pas d'image en français, on prend l'image anglaise de la même carte.
+// - On ignore les promos, kits du dresseur, McDonald's, TCG Pocket et les extensions sans images.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tierFromRarity } from '../economy.js';
+import { classFromRarity, CLASS_TIER, SUBSETS } from '../economy.js';
 
-const API = 'https://api.tcgdex.net/v2/fr';
+const API = 'https://api.tcgdex.net/v2';
 const OUT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'cards.json');
+const SKIP_SERIES = new Set(['tcgp', 'mc', 'tk']);
+const MIN_CARDS = 15; // en dessous (avec image), pas de booster crédible
 
-async function get(url, tries = 3) {
+async function get(url, tries = 4) {
   for (let i = 1; ; i++) {
     try {
-      const r = await fetch(url);
+      const r = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+      if (r.status === 404) return null;
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       return await r.json();
     } catch (e) {
       if (i >= tries) throw new Error(`${url} : ${e.message}`);
-      await new Promise(r => setTimeout(r, 800 * i));
+      await new Promise(r => setTimeout(r, 1000 * i));
     }
   }
 }
@@ -33,42 +39,79 @@ async function mapLimit(items, limit, fn) {
   return out;
 }
 
-const args = process.argv.slice(2);
-let ids = args.filter(a => !a.startsWith('--') && !/^\d+$/.test(a));
-const lastIdx = args.indexOf('--last');
-const last = lastIdx >= 0 ? Number(args[lastIdx + 1]) : 6;
+// 1. Rareté de chaque carte
+process.stdout.write('Raretés… ');
+const rarities = await get(`${API}/fr/rarities`);
+const rarityOf = new Map();
+await mapLimit(rarities, 6, async name => {
+  const d = await get(`${API}/fr/rarities/${encodeURIComponent(name)}`);
+  for (const c of d?.cards || []) rarityOf.set(c.id, name);
+});
+console.log(`${rarityOf.size} cartes`);
 
-// Sans liste précise : on part des plus récentes et on remonte jusqu'à en avoir `last` utilisables
-const auto = !ids.length;
-if (auto) {
-  const all = await get(`${API}/sets`);
-  // Les extensions de l'API sont rangées de la plus ancienne à la plus récente
-  ids = all.filter(s => (s.cardCount?.official || 0) >= 40 && !/^(tcgp|A\d|P-A)/i.test(s.id)).map(s => s.id).reverse();
+// 2. Extensions
+const wanted = process.argv.slice(2).filter(a => !a.startsWith('--'));
+const all = await get(`${API}/fr/sets`);
+const ids = wanted.length ? wanted : all.map(s => s.id);
+const parents = new Set(Object.values(SUBSETS));
+const toFetch = [...new Set([...ids, ...ids.filter(id => parents.has(id)).flatMap(p => Object.keys(SUBSETS).filter(k => SUBSETS[k] === p))])];
+
+const raw = new Map();
+let done = 0;
+await mapLimit(toFetch, 8, async id => {
+  const [fr, en] = await Promise.all([get(`${API}/fr/sets/${id}`), get(`${API}/en/sets/${id}`)]);
+  raw.set(id, { fr, en });
+  if (++done % 20 === 0) process.stdout.write(`${done}/${toFetch.length} `);
+});
+console.log('');
+
+function buildSet(id) {
+  const { fr, en } = raw.get(id) || {};
+  if (!fr) return null;
+  const enImage = new Map((en?.cards || []).filter(c => c.image).map(c => [c.localId, c.image]));
+  const cards = [];
+  for (const c of fr.cards) {
+    const image = c.image || enImage.get(c.localId);
+    if (!image) continue;
+    const rarity = rarityOf.get(c.id) || 'Commune';
+    const cls = classFromRarity(rarity);
+    cards.push({ id: c.id, name: c.name, number: c.localId, image, rarity, cls, tier: CLASS_TIER[cls], ...(c.image ? {} : { lang: 'en' }) });
+  }
+  const logo = fr.logo || en?.logo;
+  return {
+    id: fr.id, name: fr.name, serie: fr.serie?.id || '', serieName: fr.serie?.name || '',
+    releaseDate: fr.releaseDate || '', logo: logo ? `${logo}.webp` : null, cards,
+  };
 }
-const MIN_CARDS = 40; // une extension dont TCGdex n'a pas encore les images est ignorée
 
 const sets = [];
 for (const id of ids) {
-  if (auto && sets.length >= last) break;
-  const s = await get(`${API}/sets/${id}`);
-  const withImage = s.cards.filter(c => c.image);
-  if (withImage.length < MIN_CARDS) {
-    console.log(`${s.name} : ${withImage.length} cartes avec image, ignorée`);
+  if (SUBSETS[id]) continue; // ajoutée à son extension mère
+  const brief = all.find(s => s.id === id);
+  const s = buildSet(id);
+  if (!s) continue;
+  if (!wanted.length) {
+    if (SKIP_SERIES.has(s.serie) || /promo|énergie|energie|carte alternative/i.test(`${s.name} ${brief?.name || ''}`)) continue;
+  }
+  for (const [sub, parent] of Object.entries(SUBSETS)) {
+    if (parent === id) {
+      const extra = buildSet(sub);
+      if (extra) s.cards.push(...extra.cards);
+    }
+  }
+  if (s.cards.length < MIN_CARDS) {
+    if (wanted.length) console.log(`${s.name} : ${s.cards.length} cartes avec image, ignorée`);
     continue;
   }
-  process.stdout.write(`${s.name} (${withImage.length} cartes)… `);
-  const cards = await mapLimit(withImage, 8, async c => {
-    const d = await get(`${API}/cards/${c.id}`);
-    return { id: c.id, name: c.name, number: c.localId, image: c.image, rarity: d.rarity || 'Commune', tier: tierFromRarity(d.rarity) };
-  });
-  const count = cards.reduce((m, c) => (m[c.tier] = (m[c.tier] || 0) + 1, m), {});
-  console.log(JSON.stringify(count));
-  sets.push({ id: s.id, name: s.name, logo: s.logo ? `${s.logo}.webp` : null, symbol: s.symbol ? `${s.symbol}.webp` : null, cards });
+  sets.push(s);
 }
 
-if (auto) sets.reverse(); // de la plus ancienne à la plus récente, comme l'API
+// Les plus récentes d'abord
+sets.sort((a, b) => (b.releaseDate || '').localeCompare(a.releaseDate || ''));
 if (!sets.length) throw new Error('Aucune extension utilisable, rien n\'a été écrit.');
 
+const total = sets.reduce((n, s) => n + s.cards.length, 0);
+const en = sets.reduce((n, s) => n + s.cards.filter(c => c.lang === 'en').length, 0);
 fs.mkdirSync(path.dirname(OUT), { recursive: true });
 fs.writeFileSync(OUT, JSON.stringify({ source: 'TCGdex', builtAt: new Date().toISOString(), sets }));
-console.log(`OK : ${sets.length} extensions écrites dans data/cards.json`);
+console.log(`OK : ${sets.length} extensions, ${total} cartes (${en} avec image anglaise) écrites dans data/cards.json`);

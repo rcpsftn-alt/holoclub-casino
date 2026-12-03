@@ -176,7 +176,7 @@ h2 { font-size: 18px; margin: 28px 0 12px; }
 .set-title small { color: var(--muted); font-weight: 600; white-space: nowrap; }
 .progress { height: 6px; border-radius: 6px; background: #ffffff12; overflow: hidden; }
 .progress i { display: block; height: 100%; background: var(--holo); border-radius: 6px; }
-.buy { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.buy { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
 .buy .btn { flex-direction: column; gap: 2px; padding: 10px; }
 .buy .btn small { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; opacity: .85; }
 .buy .coin { width: 15px; height: 15px; font-size: 8px; }
@@ -347,6 +347,10 @@ h2 { font-size: 18px; margin: 28px 0 12px; }
 .recap .card { animation: dealIn .4s both; }
 .recap > div:nth-child(2) .card { animation-delay: .05s; } .recap > div:nth-child(3) .card { animation-delay: .1s; }
 .recap > div:nth-child(4) .card { animation-delay: .15s; } .recap > div:nth-child(5) .card { animation-delay: .2s; }
+.recap > div:nth-child(6) .card { animation-delay: .25s; } .recap > div:nth-child(7) .card { animation-delay: .3s; }
+.recap > div:nth-child(8) .card { animation-delay: .35s; } .recap > div:nth-child(9) .card { animation-delay: .4s; }
+.recap > div:nth-child(10) .card { animation-delay: .45s; } .recap > div:nth-child(11) .card { animation-delay: .5s; }
+@media (max-width: 699px) { .recap > div { width: calc((100% - 30px) / 4); } }
 .opening.recap-mode .opening-stage { display: none; }
 
 /* Confettis */
@@ -356,7 +360,7 @@ h2 { font-size: 18px; margin: 28px 0 12px; }
 /* ---------- Zoom ---------- */
 .zoom { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; background: #070812ee; backdrop-filter: blur(8px); padding: 20px; perspective: 1000px; }
 .zoom-inner { width: min(80vw, 360px); text-align: center; }
-.zoom .card { transition: transform .1s; box-shadow: 0 30px 80px #000; }
+.zoom .card { box-shadow: 0 30px 80px #000; }
 .zoom-info { margin-top: 18px; }
 .zoom-info h3 { margin: 0 0 8px; font-size: 22px; }
 .zoom-info p { color: var(--muted); margin: 6px 0; }
@@ -371,3 +375,59 @@ h2 { font-size: 18px; margin: 28px 0 12px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* ---------- Boutique : recherche, séries, taux ---------- */
+.shop-tools { margin: 18px 0 6px; }
+.shop-tools input {
+  width: 100%; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg2);
+  color: var(--text); font: inherit; margin-bottom: 10px; outline: none;
+}
+.shop-tools input:focus { border-color: #7c83ff; }
+.set-meta { color: var(--muted); font-size: 12px; margin: -2px 0 10px; }
+.btn-rates { min-width: 46px; font-weight: 900; }
+.rates-box {
+  width: min(92vw, 460px); max-height: 86vh; overflow: auto; text-align: left; padding: 20px; border-radius: 20px;
+  background: var(--panel); border: 1px solid var(--line); box-shadow: 0 30px 80px #000;
+}
+.rates-box h3 { margin: 0 0 4px; }
+.rates-box .small { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+.rates { width: 100%; border-collapse: collapse; font-size: 14px; margin-bottom: 14px; }
+.rates th { text-align: left; color: var(--muted); font-weight: 700; font-size: 12px; padding: 6px 4px; border-bottom: 1px solid var(--line); }
+.rates td { padding: 7px 4px; border-bottom: 1px solid #ffffff0a; font-variant-numeric: tabular-nums; }
+.rates td:nth-child(2) { color: var(--muted); }
+.cls { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 800; background: #ffffff12; }
+.cls-U { color: var(--t-U); } .cls-R { color: var(--t-R); } .cls-RH, .cls-H1, .cls-PIKA { color: var(--t-H); }
+.cls-UR, .cls-IR, .cls-SH { color: var(--t-X); } .cls-SIR, .cls-HR { color: #ff8fd0; }
+
+/* ---------- Classeur : choix de l'extension ---------- */
+.binder-pick { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 13px; margin-bottom: 14px; }
+.binder-pick select {
+  padding: 11px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg2); color: var(--text); font: inherit;
+}
+
+/* ---------- Carte retournable (zoom) ---------- */
+.flipcard {
+  position: relative; display: grid; cursor: pointer; transform-style: preserve-3d;
+  --rx: 0deg; --ry: 0deg; --flip: 0deg;
+  transform: rotateX(var(--rx)) rotateY(calc(var(--ry) + var(--flip)));
+  transition: transform .5s cubic-bezier(.2,.8,.2,1);
+}
+.flipcard.flipped { --flip: 180deg; }
+.flip-front, .flip-back { grid-area: 1 / 1; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+.flip-back {
+  transform: rotateY(180deg); border-radius: 4.5% / 3.2%; padding: 18px 16px; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 8px; text-align: center; box-shadow: 0 30px 80px #000;
+  background:
+    radial-gradient(circle at 50% 0%, #7c83ff55, transparent 60%),
+    repeating-linear-gradient(135deg, #ffffff06 0 10px, transparent 10px 20px),
+    linear-gradient(160deg, #1d2350, #0f1230);
+  border: 6px solid #2b3270;
+}
+.flip-back .cb-logo .logo-mark { width: 54px; height: 54px; }
+.cb-name { font-size: 18px; }
+.flip-back dl { width: 100%; margin: 6px 0; display: grid; grid-template-columns: 1fr; gap: 2px; }
+.flip-back dt { color: var(--muted); font-size: 12px; margin-top: 8px; }
+.flip-back dd { margin: 0; font-size: 20px; font-weight: 900; font-variant-numeric: tabular-nums; }
+.flip-back small { color: var(--muted); font-size: 11px; margin-top: 6px; }
+.zoom-info .small { color: var(--muted); font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .flipcard { transition: none; } }

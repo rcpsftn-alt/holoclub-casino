@@ -94,9 +94,10 @@ Tout est dans `site/economy.js` et `bot/games.js` :
 | Daily casino (`/daily` sur Discord) | 250 CasinoCoins, toutes les 20 h |
 | Daily boosters (sur le site) | 200 Poképièces, toutes les 20 h |
 | Conversion | 20 CasinoCoins = 1 Poképièce, minimum 20, sens unique |
-| Booster (5 cartes) | 200 Poképièces |
-| Booster Premium (5 cartes, meilleurs taux) | 600 Poképièces |
-| Revente d'un double | 5 / 10 / 30 / 80 / 250 Poképièces selon la rareté |
+| Booster | 200 Poképièces (120 pour les boosters spéciaux de 4-5 cartes) |
+| Structure des boosters | Selon l'époque : 11 cartes (Wizards), 9 (EX), 10 (DP → Méga-Évolution, hit en dernier). Spéciaux : 30 ans (5 cartes, Pikachu garanti), Célébrations (4 cartes) |
+| Taux | Dans `site/economy.js` (ERAS, SPECIAL) ; affichés au dos de chaque carte et dans le bouton % |
+| Revente d'un double | 5 (commune) à 400 (hyper rare) Poképièces |
 | Mise au casino | 10 à 5 000 (`MIN_BET` / `MAX_BET`) |
 
 Retour joueur moyen, mesuré en simulation : slots 94 %, pile ou face 97,5 %, roulette 97,3 %, blackjack 94 à 99 % selon le jeu. La maison gagne un peu sur la durée, ce qui évite que la monnaie gonfle.

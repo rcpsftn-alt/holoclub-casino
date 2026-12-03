@@ -1,4 +1,4 @@
-// Réglages de l'économie : tout ce qui touche aux deux monnaies est ici.
+// Réglages de l'économie : tout ce qui touche aux deux monnaies et aux boosters est ici.
 //  - CasinoCoins (CC) : la monnaie du casino Discord.
 //  - Poképièces (PP) : la monnaie des boosters sur le site.
 // Conversion possible dans un seul sens : CasinoCoins -> Poképièces.
@@ -14,74 +14,157 @@ export const DAILY_COOLDOWN_MS = 20 * 60 * 60 * 1000; // 20 h, pour ne pas punir
 export const CONVERT_RATE = 20;
 export const CONVERT_MIN = 20;          // en CasinoCoins
 
-// Valeur de revente d'un double, par rareté (en Poképièces)
-export const SELL_VALUE = { C: 5, U: 10, R: 30, H: 80, X: 250 };
+// Prix d'un booster en Poképièces (les petits boosters spéciaux de 4-5 cartes coûtent moins cher)
+export const PACK_PRICE = 200;
+export const SMALL_PACK_PRICE = 120;
 
+// ---------------------------------------------------------------------------
+// Classes de rareté. Chaque carte reçoit une classe à partir de sa rareté TCGdex.
+//   C  Commune · U  Peu commune · R  Rare · RH Rare holo
+//   H1 Double rare, V, VMAX, VSTAR, LV.X, Prime, Radieux, Magnifique, HIGH-TECH…
+//   UR Ultra rare / Full Art · IR Illustration rare · SH Chromatique (shiny)
+//   SIR Illustration spéciale rare · HR Hyper rare / secrète / gold
+//   PIKA Pikachu Rare (série 30 ans)
+// ---------------------------------------------------------------------------
+export const CLASS_LABEL = {
+  C: 'Commune', U: 'Peu commune', R: 'Rare', RH: 'Rare holo', H1: 'Double rare / V', UR: 'Ultra rare',
+  IR: 'Illustration rare', SH: 'Chromatique', SIR: 'Illustration spéciale rare', HR: 'Hyper rare', PIKA: 'Pikachu Rare',
+};
+// Palier d'affichage (couleur, brillance, annonces) : C, U, R, H (holo), X (gros hit)
+export const CLASS_TIER = { C: 'C', U: 'U', R: 'R', RH: 'H', H1: 'H', PIKA: 'H', UR: 'X', IR: 'X', SH: 'X', SIR: 'X', HR: 'X' };
 export const TIER_LABEL = { C: 'Commune', U: 'Peu commune', R: 'Rare', H: 'Holo', X: 'Ultra rare' };
+// Valeur de revente d'un double (en Poképièces)
+export const SELL_VALUE = { C: 5, U: 10, R: 25, RH: 40, H1: 60, PIKA: 60, UR: 120, IR: 120, SH: 120, SIR: 300, HR: 400 };
 
-// Prix des boosters en Poképièces. Chaque booster = une liste d'emplacements, chaque emplacement = des poids par rareté
-export const PACKS = {
-  standard: {
-    name: 'Booster',
-    price: 200,
-    slots: [
-      { C: 90, U: 10 },
-      { C: 90, U: 10 },
-      { C: 90, U: 10 },
-      { U: 70, R: 30 },
-      { R: 70, H: 22, X: 8 },
-    ],
-  },
-  premium: {
-    name: 'Booster Premium',
-    price: 600,
-    slots: [
-      { C: 60, U: 40 },
-      { C: 60, U: 40 },
-      { U: 50, R: 50 },
-      { R: 60, H: 40 },
-      { H: 60, X: 40 },
-    ],
+const RARITY_CLASS = {
+  'commune': 'C', 'peu commune': 'U', 'rare': 'R',
+  'holo rare': 'RH', 'rare holo': 'RH',
+  'double rare': 'H1', 'holo rare v': 'H1', 'holo rare vmax': 'H1', 'holo rare vstar': 'H1', 'rare holo lv.x': 'H1',
+  'rare prime': 'H1', 'légende': 'H1', 'radieux rare': 'H1', 'magnifique': 'H1', 'high-tech rare': 'H1',
+  'mega attack rare': 'H1', 'rgb rare': 'H1', 'futuristic rare': 'H1',
+  'ultra rare': 'UR', 'dresseur full art': 'UR', 'chromatique ultra rare': 'UR',
+  'illustration rare': 'IR',
+  'shiny rare': 'SH', 'shiny rare v': 'SH', 'shiny rare vmax': 'SH',
+  'illustration spéciale rare': 'SIR',
+  'hyper rare': 'HR', 'méga hyper rare': 'HR', 'magnifique rare': 'HR', 'rare noir blanc': 'HR',
+  'pikachu rare': 'PIKA',
+};
+export function classFromRarity(rarity = '') {
+  return RARITY_CLASS[rarity.toLowerCase().trim()] || 'C';
+}
+
+// ---------------------------------------------------------------------------
+// Structure des boosters, par époque. Un booster = une liste d'emplacements,
+// dans l'ordre d'ouverture : communes, peu communes, reverse, puis le hit en dernier.
+// Chaque emplacement = des poids par classe (une classe absente de l'extension est ignorée).
+// Taux inspirés des taux constatés par les joueurs pour chaque époque.
+// ---------------------------------------------------------------------------
+const C = { C: 1 }, U = { U: 1 }, R = { R: 1 };
+const times = (n, slot) => Array.from({ length: n }, () => slot);
+const REVERSE = { C: 55, U: 33, R: 10, RH: 2, SH: 0 };
+
+const ERAS = {
+  // Wizards (Set de base, Jungle, Neo…) : 11 cartes, une rare sur trois est holo
+  wotc: { label: '11 cartes · 1 rare', slots: [...times(7, C), ...times(3, U), { R: 67, RH: 33 }] },
+  // e-Card : 9 cartes avec une reverse
+  ecard: { label: '9 cartes · 1 reverse · 1 rare', slots: [...times(5, C), ...times(2, U), REVERSE, { R: 67, RH: 33 }] },
+  // POP : petits boosters de 4 cartes
+  pop: { label: '4 cartes · 1 rare', price: SMALL_PACK_PRICE, slots: [C, C, U, { R: 70, RH: 30 }] },
+  // EX (2003-2007) : 9 cartes
+  ex: { label: '9 cartes · 1 reverse · 1 rare', slots: [...times(5, C), ...times(2, U), REVERSE, { R: 62, RH: 28, H1: 8, UR: 1.5, HR: 0.5 }] },
+  // Diamant & Perle, Platine, HeartGold SoulSilver, L'appel des Légendes : 10 cartes
+  dp: { label: '10 cartes · 1 reverse · 1 rare', slots: [...times(5, C), ...times(3, U), REVERSE, { R: 62, RH: 26, H1: 10, UR: 1.5, HR: 0.5 }] },
+  // Noir & Blanc, XY : 10 cartes
+  bw: { label: '10 cartes · 1 reverse · 1 rare', slots: [...times(5, C), ...times(3, U), REVERSE, { R: 60, RH: 26, H1: 10, UR: 3, HR: 1 }] },
+  // Soleil & Lune : 10 cartes
+  sm: { label: '10 cartes · 1 reverse · 1 rare', slots: [...times(5, C), ...times(3, U), REVERSE, { R: 58, RH: 24, H1: 12, UR: 4.5, HR: 1.5 }] },
+  // Épée & Bouclier : 10 cartes
+  swsh: { label: '10 cartes · 1 reverse · 1 rare', slots: [...times(5, C), ...times(3, U), REVERSE, { R: 52, RH: 24, H1: 17, UR: 5, HR: 2 }] },
+  // Écarlate & Violet, Méga-Évolution : 10 cartes, 2 reverses (la 2e peut être une illustration rare)
+  sv: {
+    label: '10 cartes · 2 reverses · 1 rare',
+    slots: [...times(4, C), ...times(3, U), REVERSE,
+      { C: 50.5, U: 30, R: 9.8, IR: 7.7, SIR: 2 },
+      { R: 72, H1: 20, UR: 6.8, HR: 1.2 }],
   },
 };
 
-// Transforme la rareté française de TCGdex en 5 paliers
-export function tierFromRarity(rarity = '') {
-  const r = rarity.toLowerCase().trim();
-  if (!r || r === 'commune' || r === 'aucune' || r === 'none') return 'C';
-  if (r === 'peu commune') return 'U';
-  if (r === 'rare') return 'R';
-  if (r.includes('holo') || r.includes('double')) return 'H';
-  return 'X'; // ultra, illustration, secrète, hyper, chromatique…
+const SERIE_ERA = {
+  base: 'wotc', neo: 'wotc', misc: 'wotc', ecard: 'ecard', pop: 'pop', ex: 'ex',
+  dp: 'dp', pl: 'dp', hgss: 'dp', col: 'dp', bw: 'bw', xy: 'bw', sm: 'sm', swsh: 'swsh', sv: 'sv', me: 'sv',
+};
+
+// Extensions spéciales dont le booster ne suit pas la règle de leur époque
+const SPECIAL = {
+  // 30 ans : 5 cartes et un Pikachu garanti
+  '30th': {
+    label: '5 cartes · 1 rare · 1 Pikachu garanti', price: SMALL_PACK_PRICE,
+    slots: [C, C, C, { R: 55, H1: 25, IR: 13, SIR: 5, HR: 2 }, { PIKA: 1 }],
+  },
+  // Célébrations (25 ans) : 4 cartes, la dernière est holo ou mieux
+  cel25: { label: '4 cartes · 1 holo garantie', price: SMALL_PACK_PRICE, slots: [R, R, R, { RH: 55, H1: 35, UR: 7, HR: 3 }] },
+};
+
+// Sous-extensions sans booster à elles, mélangées dans le booster de leur extension mère
+export const SUBSETS = { sma: 'sm115' };
+
+export function packFor(set) {
+  const def = SPECIAL[set.id] || ERAS[SERIE_ERA[set.serie] || 'sv'];
+  const hasShiny = set.cards.some(c => c.cls === 'SH');
+  // Destinées Occultes, Destinées de Paldea… : un chromatique peut remplacer la reverse
+  const slots = def.slots.map(s => (s === REVERSE && hasShiny ? { ...REVERSE, SH: 22 } : s));
+  return { label: def.label, price: def.price || PACK_PRICE, size: slots.length, slots };
 }
 
-const ORDER = ['C', 'U', 'R', 'H', 'X'];
+// ---------------------------------------------------------------------------
+// Tirage et calcul des chances (même logique pour les deux, pour que les taux affichés soient exacts)
+// ---------------------------------------------------------------------------
+const FALLBACK = ['C', 'U', 'R', 'RH', 'H1', 'PIKA', 'UR', 'IR', 'SH', 'SIR', 'HR'];
 
-function pickWeighted(weights) {
-  const entries = Object.entries(weights);
-  const total = entries.reduce((s, [, w]) => s + w, 0);
-  let n = crypto.randomInt(total);
-  for (const [tier, w] of entries) {
-    if (n < w) return tier;
-    n -= w;
+// Probabilités réelles d'un emplacement pour une extension donnée : { classe: probabilité }
+export function slotOdds(slot, pools) {
+  const avail = Object.entries(slot).filter(([k, w]) => w > 0 && pools[k]?.length);
+  if (!avail.length) {
+    const k = FALLBACK.find(c => pools[c]?.length);
+    return { [k]: 1 };
   }
-  return entries[0][0];
+  const total = avail.reduce((s, [, w]) => s + w, 0);
+  return Object.fromEntries(avail.map(([k, w]) => [k, w / total]));
 }
 
-// Tire les cartes d'un booster. byTier = { C: [cartes], U: [...], ... }
-export function drawPack(byTier, packKey) {
-  const pack = PACKS[packKey];
-  const drawn = [];
-  for (const slot of pack.slots) {
-    let tier = pickWeighted(slot);
-    // Si l'extension n'a aucune carte de ce palier, on descend puis on monte
-    if (!byTier[tier]?.length) {
-      const i = ORDER.indexOf(tier);
-      const fallback = [...ORDER.slice(0, i).reverse(), ...ORDER.slice(i + 1)].find(t => byTier[t]?.length);
-      tier = fallback;
+function pick(odds) {
+  let n = crypto.randomInt(1_000_000) / 1_000_000;
+  for (const [k, p] of Object.entries(odds)) {
+    if (n < p) return k;
+    n -= p;
+  }
+  return Object.keys(odds).at(-1);
+}
+
+// Tire un booster. pools = { classe: [cartes] }. Les cartes sortent dans l'ordre des emplacements (hit à la fin).
+export function drawPack(pack, pools) {
+  return pack.slots.map(slot => {
+    const pool = pools[pick(slotOdds(slot, pools))];
+    return pool[crypto.randomInt(pool.length)];
+  });
+}
+
+// Chances d'une extension : par classe (au moins une par booster) et par carte précise
+export function packStats(pack, pools) {
+  const perSlot = pack.slots.map(s => slotOdds(s, pools));
+  const classChance = {};
+  const cardChance = {};
+  for (const k of Object.keys(pools)) {
+    const n = pools[k].length;
+    if (!n) continue;
+    let noClass = 1, noCard = 1;
+    for (const o of perSlot) {
+      const p = o[k] || 0;
+      noClass *= 1 - p;
+      noCard *= 1 - p / n;
     }
-    const pool = byTier[tier];
-    drawn.push(pool[crypto.randomInt(pool.length)]);
+    classChance[k] = 1 - noClass;
+    cardChance[k] = 1 - noCard;
   }
-  return drawn;
+  return { classChance, cardChance };
 }

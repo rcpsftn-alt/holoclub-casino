@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import {
   START_COINS, DAILY_COINS, START_POKE, DAILY_POKE, DAILY_COOLDOWN_MS, CONVERT_RATE, CONVERT_MIN,
-  SELL_VALUE, TIER_LABEL, PACKS, drawPack,
+  SELL_VALUE, TIER_LABEL, CLASS_LABEL, CLASS_TIER, classFromRarity, packFor, drawPack, packStats,
 } from './economy.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -47,18 +47,27 @@ if (!fs.existsSync(CARDS_FILE)) {
 const catalog = JSON.parse(fs.readFileSync(CARDS_FILE, 'utf8'));
 const CARD = new Map();       // id -> carte
 const SET = new Map();        // id -> extension
-const BY_TIER = new Map();    // setId -> { C: [], U: [], ... }
+const POOLS = new Map();      // setId -> { C: [cartes], U: [...], IR: [...], ... }
 // Une extension sans carte ferait planter les tirages : on l'écarte
 catalog.sets = catalog.sets.filter(s => s.cards?.length);
 for (const set of catalog.sets) {
   SET.set(set.id, set);
-  const tiers = { C: [], U: [], R: [], H: [], X: [] };
+  const pools = {};
   for (const c of set.cards) {
     c.setId = set.id;
+    c.cls ||= classFromRarity(c.rarity);
+    c.tier = CLASS_TIER[c.cls];
     CARD.set(c.id, c);
-    tiers[c.tier].push(c);
+    (pools[c.cls] ||= []).push(c);
   }
-  BY_TIER.set(set.id, tiers);
+  POOLS.set(set.id, pools);
+  // Structure du booster et chances exactes (les mêmes que celles utilisées pour le tirage)
+  set.pack = packFor(set);
+  const { classChance, cardChance } = packStats(set.pack, pools);
+  for (const c of set.cards) c.odds = cardChance[c.cls] || 0;
+  set.rates = Object.entries(classChance)
+    .sort(([a], [b]) => Object.keys(CLASS_LABEL).indexOf(a) - Object.keys(CLASS_LABEL).indexOf(b))
+    .map(([cls, chance]) => ({ cls, label: CLASS_LABEL[cls], chance, count: pools[cls].length }));
 }
 console.log(`Catalogue : ${SET.size} extensions, ${CARD.size} cartes`);
 
@@ -358,7 +367,12 @@ function requireBot(req) {
 }
 
 function cardOut(c, extra = {}) {
-  return { id: c.id, name: c.name, image: c.image, number: c.number, tier: c.tier, rarity: c.rarity, setId: c.setId, ...extra };
+  const set = SET.get(c.setId);
+  return {
+    id: c.id, name: c.name, image: c.image, number: c.number, tier: c.tier, rarity: c.rarity, setId: c.setId,
+    cls: c.cls, classLabel: CLASS_LABEL[c.cls], odds: c.odds,
+    classOdds: set?.rates.find(r => r.cls === c.cls)?.chance || 0, setName: set?.name, lang: c.lang, ...extra,
+  };
 }
 
 function botUser(discordId) {
@@ -464,15 +478,14 @@ const routes = {
   'GET /api/sets': (req, res) => {
     const u = currentUser(req);
     const owned = new Set(u ? q.ownedAll.all(u.id).map(r => r.card_id) : []);
-    const packs = Object.entries(PACKS).map(([key, p]) => ({ key, name: p.name, price: p.price }));
     send(res, 200, {
-      packs,
       convert: { rate: CONVERT_RATE, min: CONVERT_MIN },
       dailyPoke: DAILY_POKE,
       sets: catalog.sets.map(s => ({
-        id: s.id, name: s.name, logo: s.logo, symbol: s.symbol, total: s.cards.length,
-        owned: s.cards.filter(c => owned.has(c.id)).length,
-        cover: s.cards.find(c => c.tier === 'X' && c.image)?.image || s.cards.find(c => c.image)?.image || null,
+        id: s.id, name: s.name, logo: s.logo, serie: s.serie, serieName: s.serieName, releaseDate: s.releaseDate,
+        total: s.cards.length, owned: s.cards.filter(c => owned.has(c.id)).length,
+        pack: { label: s.pack.label, price: s.pack.price, size: s.pack.size }, rates: s.rates,
+        cover: s.cards.find(c => c.tier === 'X')?.image || s.cards.find(c => c.image)?.image || null,
       })),
     });
   },
@@ -481,18 +494,16 @@ const routes = {
     const u = requireUser(req);
     const body = await readJson(req);
     const set = SET.get(body.setId);
-    const pack = PACKS[body.pack];
     if (!set) throw new HttpError(400, 'Extension inconnue');
-    if (!pack) throw new HttpError(400, 'Booster inconnu');
 
     const result = tx(() => {
-      changeCoins(u.id, -pack.price, `booster:${set.id}:${body.pack}`, 'pp');
+      changeCoins(u.id, -set.pack.price, `booster:${set.id}`, 'pp');
       const before = new Set(q.ownedAll.all(u.id).map(r => r.card_id));
-      const cards = drawPack(BY_TIER.get(set.id), body.pack);
+      const cards = drawPack(set.pack, POOLS.get(set.id)); // dans l'ordre : le hit sort en dernier
       const out = [];
       for (const c of cards) {
         q.addCard.run(u.id, c.id);
-        if (c.tier === 'H' || c.tier === 'X') q.insertPull.run(u.id, c.id, Date.now());
+        if (c.tier === 'X') q.insertPull.run(u.id, c.id, Date.now());
         out.push(cardOut(c, { isNew: !before.has(c.id) }));
         before.add(c.id);
       }
@@ -510,7 +521,7 @@ const routes = {
     const qty = new Map(q.ownedAll.all(u.id).map(r => [r.card_id, r.qty]));
     send(res, 200, {
       set: { id: set.id, name: set.name, logo: set.logo },
-      cards: set.cards.map(c => cardOut(c, { qty: qty.get(c.id) || 0, sell: SELL_VALUE[c.tier] })),
+      cards: set.cards.map(c => cardOut(c, { qty: qty.get(c.id) || 0, sell: SELL_VALUE[c.cls] })),
     });
   },
 
@@ -525,7 +536,7 @@ const routes = {
         if (!c || (body.setId && c.setId !== body.setId)) continue;
         const extra = row.qty - 1;
         sold += extra;
-        gained += extra * SELL_VALUE[c.tier];
+        gained += extra * SELL_VALUE[c.cls];
         q.setQty.run(1, u.id, row.card_id);
       }
       if (gained > 0) changeCoins(u.id, gained, 'revente doubles', 'pp');
