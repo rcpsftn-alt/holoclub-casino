@@ -657,11 +657,15 @@ function drawAndGive(userId, set, count, lastSlot = null) {
   const pools = POOLS.get(set.id);
   const before = new Set(q.ownedAll.all(userId).map(r => r.card_id));
   let pity = q.userById.get(userId).pity;
+  // Carte remplacée par le pity ou le booster doré : la dernière carte « rare » du booster,
+  // pas une carte garantie à part (le Pikachu des 30 ans reste un Pikachu)
+  let hit = set.pack.slots.findLastIndex(sl => Object.keys(sl).filter(k => sl[k] > 0).length > 1);
+  if (hit < 0) hit = set.pack.slots.length - 1;
   const packs = [];
   for (let i = 0; i < count; i++) {
     const cards = drawPack(set.pack, pools); // dans l'ordre : le hit sort en dernier
-    if (lastSlot) cards[cards.length - 1] = pickWeighted(pools, lastSlot, GOLD_FALLBACK);
-    if (pity + 1 >= PITY_MAX && !cards.some(c => PITY_RESET.has(c.cls))) cards[cards.length - 1] = pickFrom(pools, PITY_CLASSES);
+    if (lastSlot) cards[hit] = pickWeighted(pools, lastSlot, GOLD_FALLBACK);
+    if (pity + 1 >= PITY_MAX && !cards.some(c => PITY_RESET.has(c.cls))) cards[hit] = pickFrom(pools, PITY_CLASSES);
     pity = cards.some(c => PITY_RESET.has(c.cls)) || pity + 1 >= PITY_MAX ? 0 : pity + 1;
     const out = [];
     for (const c of cards) {

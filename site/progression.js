@@ -3,8 +3,9 @@
 
 // Pity : au bout de PITY_MAX boosters sans hyper rare (ou mieux), le suivant en contient une à coup sûr.
 export const PITY_MAX = 250;
-// Ordre de repli si l'extension n'a pas d'hyper rare : on donne la meilleure rareté disponible
-export const PITY_CLASSES = ['RGB', 'HR', 'SIR', 'UR', 'IR', 'SH', 'H1', 'RH', 'R'];
+// Ordre de repli si l'extension n'a pas d'hyper rare : on donne la meilleure rareté disponible.
+// Jamais de Mew RGB : il ne sort qu'au vrai tirage (1 booster sur 4 000).
+export const PITY_CLASSES = ['HR', 'SIR', 'UR', 'IR', 'SH', 'H1', 'RH', 'R'];
 export const PITY_RESET = new Set(['HR', 'RGB']); // tirer une de ces raretés remet le compteur à zéro
 
 // Booster doré : dernière carte Ultra rare ou mieux, garantie
