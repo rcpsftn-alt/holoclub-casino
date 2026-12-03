@@ -61,7 +61,8 @@ export const ACHIEVEMENTS = [
 export const THEME_SIZE = 5;
 export const THEME_SLOTS = [
   ...Array.from({ length: 4 }, () => ({ C: 50, U: 30, R: 15, RH: 5 })),
-  { RH: 30, H1: 30, PIKA: 10, UR: 14, IR: 10, SIR: 4, SH: 1, HR: 1 },
+  // RGB : un Mew RGB, seulement les jours où le Pokémon du jour est Mew (taux fixe 1 sur 4 000, voir FIXED_CHANCE)
+  { RH: 30, H1: 30, PIKA: 10, UR: 14, IR: 10, SIR: 4, SH: 1, HR: 1, RGB: 1 },
 ];
 export const THEME_MIN_CARDS = 15;
 export const THEME_POKEMON = [
