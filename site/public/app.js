@@ -1169,7 +1169,7 @@ function showZoom(c) {
       <button class="btn" data-action="wish-toggle" data-id="${esc(c.id)}">${state.myWish?.has(c.id) ? '💔 Retirer de ma wishlist' : '❤️ Ajouter à ma wishlist'}</button>
       <button class="btn" data-action="who-has" data-id="${esc(c.id)}">👥 Qui l'a ?</button>
     </div>
-    ${state.sets.some(s => s.id === c.setId) ? `<button class="btn btn-holo vitrine-btn" data-action="go-booster" data-set="${esc(c.setId)}">🎴 Ouvrir un booster ${esc(c.setName || '')}</button>` : ''}
+    ${c.setId && (!state.sets.length || state.sets.some(s => s.id === c.setId)) ? `<button class="btn btn-holo vitrine-btn" data-action="go-booster" data-set="${esc(c.setId)}">🎴 Ouvrir un booster ${esc(c.setName || '')}</button>` : ''}
     <div id="who-has"></div>
     ${!state.collUser && (c.qty > 0 || c.mine) ? `<button class="btn vitrine-btn" data-action="lock-toggle" data-id="${esc(c.id)}">${lockLabel(c.id)}</button>` : ''}
     ${!state.collUser && (c.qty > 0 || c.mine) ? `<button class="btn vitrine-btn" data-action="fav-card" data-id="${esc(c.id)}">${state.myFav === c.id ? '💖 Retirer ma carte fétiche' : '💖 Choisir comme carte fétiche'}</button>` : ''}
@@ -1354,7 +1354,12 @@ document.addEventListener('click', async e => {
   if (a === 'filter') { state.filter = el.dataset.filter; return drawBinder(); }
   if (a === 'binder-sort') { state.binderSort = el.dataset.k; return drawBinder(); }
   if (a === 'sell') {
-    if (!sellArmed) { sellArmed = true; el.textContent = 'Confirmer la revente ?'; setTimeout(() => { sellArmed = false; }, 3000); return; }
+    if (!sellArmed) {
+      const label = el.innerHTML;
+      sellArmed = true; el.textContent = 'Confirmer la revente ?';
+      setTimeout(() => { sellArmed = false; if (el.isConnected) el.innerHTML = label; }, 3000);
+      return;
+    }
     sellArmed = false;
     try {
       const r = await api('/api/sell-doubles', state.binderSet === 'all' ? {} : { setId: state.binderSet });
@@ -1463,6 +1468,10 @@ async function refreshCasino() {
   try {
     const me = await api('/api/me');
     syncFree(me);
+    const was = state.me.themeAvailable;
+    for (const k of ['pity', 'goldPacks', 'themeAvailable', 'nextDailyPoke']) if (me[k] !== undefined) state.me[k] = me[k];
+    if (was !== state.me.themeAvailable && state.theme) api('/api/theme').then(t => { state.theme = t; renderTheme(); }).catch(() => {});
+    renderGold();
     if (me.coins !== state.me.coins) {
       const diff = (me.coins ?? 0) - (state.me.coins ?? 0);
       if (state.me.coins != null && me.coins != null && diff > 0) toast(`+${fmt(diff)} CasinoCoins`);

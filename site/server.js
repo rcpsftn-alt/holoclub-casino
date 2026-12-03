@@ -1013,7 +1013,8 @@ const routes = {
       const packs = drawAndGive(u.id, set, count);
       q.insertOpen.run(u.id, set.id, count, freeUsed, paid * set.pack.price, JSON.stringify(packs.map(p => p.map(c => c.id))), Date.now());
       const after = q.userById.get(u.id);
-      return { packs, cards: packs[0], freeUsed, paid, pokepieces: after.pokepieces, ...freePacksOf(after) };
+      return { packs, cards: packs[0], freeUsed, paid, pokepieces: after.pokepieces, ...freePacksOf(after),
+        pity: after.pity, goldPacks: after.gold_packs, themeAvailable: after.theme_last !== dayKey() };
     });
     notify(u.id);
     announce(u, result.packs.flat());
@@ -1268,6 +1269,8 @@ const routes = {
     const u = requireUser(req);
     const body = await readJson(req);
     const patch = {};
+    if ('bio' in body && typeof body.bio !== 'string') throw new HttpError(400, 'Bio invalide');
+    if ('fav' in body && body.fav && typeof body.fav !== 'string') throw new HttpError(400, 'Carte inconnue');
     if ('bio' in body) patch.bio = String(body.bio || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 160);
     if ('color' in body) { if (!PROFILE_COLORS.includes(body.color)) throw new HttpError(400, 'Couleur inconnue'); patch.color = body.color; }
     if ('banner' in body) { if (!PROFILE_BANNERS.includes(body.banner)) throw new HttpError(400, 'Bannière inconnue'); patch.banner = body.banner; }
