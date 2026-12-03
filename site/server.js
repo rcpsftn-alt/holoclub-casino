@@ -133,6 +133,27 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS opens_user ON opens(user_id, id);
+  CREATE TABLE IF NOT EXISTS showcase (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    slot INTEGER NOT NULL,
+    card_id TEXT NOT NULL,
+    PRIMARY KEY (user_id, slot)
+  );
+  CREATE TABLE IF NOT EXISTS trades (
+    id INTEGER PRIMARY KEY,
+    from_user INTEGER NOT NULL REFERENCES users(id),
+    to_user INTEGER NOT NULL REFERENCES users(id),
+    give TEXT NOT NULL,          -- cartes proposées par from_user : [[card_id, qty], ...]
+    want TEXT NOT NULL,          -- cartes demandées à to_user
+    give_pp INTEGER NOT NULL DEFAULT 0,
+    want_pp INTEGER NOT NULL DEFAULT 0,
+    message TEXT,
+    status TEXT NOT NULL DEFAULT 'pending', -- pending, accepted, refused, cancelled
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS trades_to ON trades(to_user, status);
+  CREATE INDEX IF NOT EXISTS trades_from ON trades(from_user, status);
   CREATE TABLE IF NOT EXISTS admin_log (
     id INTEGER PRIMARY KEY,
     admin_id INTEGER NOT NULL REFERENCES users(id),
@@ -188,9 +209,28 @@ const q = {
   ownedDoubles: db.prepare('SELECT card_id, qty FROM owned WHERE user_id = ? AND qty > 1'),
   setQty: db.prepare('UPDATE owned SET qty = ? WHERE user_id = ? AND card_id = ?'),
   insertPull: db.prepare('INSERT INTO pulls (user_id, card_id, created_at) VALUES (?, ?, ?)'),
-  feed: db.prepare(`SELECT p.card_id, p.created_at, u.name FROM pulls p JOIN users u ON u.id = p.user_id
+  feed: db.prepare(`SELECT p.card_id, p.created_at, u.name, u.id AS uid FROM pulls p JOIN users u ON u.id = p.user_id
                     ORDER BY p.id DESC LIMIT 20`),
-  topCoins: db.prepare('SELECT name, avatar, discord_id, coins FROM users ORDER BY coins DESC LIMIT 10'),
+  topCoins: db.prepare('SELECT id, name, avatar, discord_id, coins FROM users ORDER BY coins DESC LIMIT 10'),
+  ownedOne: db.prepare('SELECT qty FROM owned WHERE user_id = ? AND card_id = ?'),
+  removeOwned: db.prepare('DELETE FROM owned WHERE user_id = ? AND card_id = ?'),
+  showcaseOf: db.prepare('SELECT slot, card_id FROM showcase WHERE user_id = ? ORDER BY slot'),
+  showcaseAdd: db.prepare('INSERT INTO showcase (user_id, slot, card_id) VALUES (?, ?, ?)'),
+  showcaseDel: db.prepare('DELETE FROM showcase WHERE user_id = ? AND card_id = ?'),
+  showcaseClear: db.prepare('DELETE FROM showcase WHERE user_id = ?'),
+  insertTrade: db.prepare(`INSERT INTO trades (from_user, to_user, give, want, give_pp, want_pp, message, status, created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`),
+  tradeById: db.prepare('SELECT * FROM trades WHERE id = ?'),
+  setTradeStatus: db.prepare('UPDATE trades SET status = ?, updated_at = ? WHERE id = ? AND status = \'pending\''),
+  tradesOf: db.prepare(`SELECT t.*, a.name AS from_name, a.avatar AS from_avatar, b.name AS to_name, b.avatar AS to_avatar
+                        FROM trades t JOIN users a ON a.id = t.from_user JOIN users b ON b.id = t.to_user
+                        WHERE t.from_user = ? OR t.to_user = ? ORDER BY (t.status = 'pending') DESC, t.updated_at DESC LIMIT 60`),
+  pendingIn: db.prepare(`SELECT COUNT(*) AS n FROM trades WHERE to_user = ? AND status = 'pending'`),
+  profileStats: db.prepare(`SELECT (SELECT COUNT(*) FROM owned WHERE user_id = ?) AS distinct_cards,
+                              (SELECT COALESCE(SUM(qty), 0) FROM owned WHERE user_id = ?) AS total_cards,
+                              (SELECT COALESCE(SUM(count), 0) FROM opens WHERE user_id = ?) AS packs,
+                              (SELECT COUNT(*) FROM trades WHERE status = 'accepted' AND (from_user = ? OR to_user = ?)) AS trades`),
+  userPulls: db.prepare('SELECT card_id, created_at FROM pulls WHERE user_id = ? ORDER BY id DESC LIMIT 12'),
   insertOpen: db.prepare('INSERT INTO opens (user_id, set_id, count, free_used, paid_pp, cards, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
   opens: db.prepare(`SELECT o.*, u.name, u.avatar FROM opens o JOIN users u ON u.id = o.user_id
                      WHERE (? IS NULL OR o.user_id = ?) AND (? IS NULL OR o.id < ?) ORDER BY o.id DESC LIMIT ?`),
@@ -202,7 +242,7 @@ const q = {
   insertAdminLog: db.prepare('INSERT INTO admin_log (admin_id, user_id, pokepieces, free_packs, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
   adminLog: db.prepare(`SELECT l.*, a.name AS admin_name, u.name AS user_name FROM admin_log l
                         JOIN users a ON a.id = l.admin_id JOIN users u ON u.id = l.user_id ORDER BY l.id DESC LIMIT 50`),
-  topCards: db.prepare(`SELECT u.name, u.avatar, u.discord_id, COUNT(o.card_id) AS distinct_cards
+  topCards: db.prepare(`SELECT u.id, u.name, u.avatar, u.discord_id, COUNT(o.card_id) AS distinct_cards
                         FROM users u JOIN owned o ON o.user_id = u.id
                         GROUP BY u.id ORDER BY distinct_cards DESC LIMIT 10`),
 };
@@ -257,7 +297,9 @@ function publicUser(u) {
   return {
     name: u.name,
     avatar: u.avatar,
+    id: u.id,
     discordId: u.discord_id,
+    tradesPending: q.pendingIn.get(u.id).n,
     ...(ADMINS.has(u.discord_id) ? { isAdmin: true } : {}),
     coins: u.coins,
     pokepieces: u.pokepieces,
@@ -299,7 +341,7 @@ function notify(userId) {
   const u = q.userById.get(userId);
   const p = publicUser(u);
   // Avec Lecaz, les CasinoCoins ne sont pas ici : le navigateur les relit via /api/me
-  const data = `data: ${JSON.stringify({ ...(LECAZ ? {} : { coins: p.coins }), pokepieces: p.pokepieces, nextDailyPoke: p.nextDailyPoke, freePacks: p.freePacks, nextFreeIn: p.nextFreeIn, freeMax: p.freeMax })}\n\n`;
+  const data = `data: ${JSON.stringify({ ...(LECAZ ? {} : { coins: p.coins }), pokepieces: p.pokepieces, nextDailyPoke: p.nextDailyPoke, freePacks: p.freePacks, nextFreeIn: p.nextFreeIn, freeMax: p.freeMax, tradesPending: p.tradesPending })}\n\n`;
   for (const res of set) res.write(data);
 }
 
@@ -413,6 +455,53 @@ function currentUser(req) {
   if (!token) return null;
   const s = q.session.get(token, Date.now());
   return s ? q.userById.get(s.user_id) : null;
+}
+
+// Collection de quelqu'un d'autre (?user=id) en lecture seule, sinon la sienne
+function targetUser(req, url) {
+  const me = requireUser(req);
+  const id = url.searchParams.get('user');
+  if (!id || Number(id) === me.id) return me;
+  const u = q.userById.get(Number(id));
+  if (!u) throw new HttpError(404, 'Joueur introuvable');
+  return u;
+}
+
+// Vitrine : jusqu'à 6 cartes possédées, dans l'ordre choisi. Une carte qui n'est plus possédée disparaît.
+const SHOWCASE_MAX = 6;
+function showcaseOf(userId) {
+  return q.showcaseOf.all(userId)
+    .filter(r => (q.ownedOne.get(userId, r.card_id)?.qty || 0) > 0 && CARD.get(r.card_id))
+    .map(r => cardOut(CARD.get(r.card_id)));
+}
+
+// Retire n exemplaires d'une carte (la ligne disparaît à 0). Refuse si la quantité manque.
+function takeCard(userId, cardId, n) {
+  const have = q.ownedOne.get(userId, cardId)?.qty || 0;
+  if (have < n) throw new HttpError(409, 'Une des cartes de l\'échange n\'est plus disponible');
+  if (have === n) { q.removeOwned.run(userId, cardId); q.showcaseDel.run(userId, cardId); }
+  else q.setQty.run(have - n, userId, cardId);
+}
+function giveCard(userId, cardId, n) { for (let i = 0; i < n; i++) q.addCard.run(userId, cardId); }
+
+// Liste [[id, qty]] validée à partir de ce qu'envoie le navigateur (ids répétés = plusieurs exemplaires)
+function cardList(ids) {
+  if (!Array.isArray(ids) || ids.length > 20) throw new HttpError(400, '20 cartes maximum de chaque côté');
+  const m = new Map();
+  for (const id of ids) {
+    if (typeof id !== 'string' || !CARD.has(id)) throw new HttpError(400, 'Carte inconnue');
+    m.set(id, (m.get(id) || 0) + 1);
+  }
+  return [...m];
+}
+
+function tradeOut(t, meId) {
+  const side = list => JSON.parse(list).map(([id, n]) => ({ ...cardOut(CARD.get(id) || { id, name: id, setId: '' }), n }));
+  return {
+    id: t.id, status: t.status, mine: t.from_user === meId, message: t.message, createdAt: t.created_at, updatedAt: t.updated_at,
+    from: { id: t.from_user, name: t.from_name, avatar: t.from_avatar }, to: { id: t.to_user, name: t.to_name, avatar: t.to_avatar },
+    give: side(t.give), want: side(t.want), givePP: t.give_pp, wantPP: t.want_pp,
+  };
 }
 
 function requireAdmin(req) {
@@ -612,8 +701,8 @@ const routes = {
   },
 
   // Progression extension par extension, détaillée par rareté (vue « Extensions » du classeur)
-  'GET /api/collection/summary': (req, res) => {
-    const u = requireUser(req);
+  'GET /api/collection/summary': (req, res, url) => {
+    const u = targetUser(req, url);
     const owned = new Set(q.ownedAll.all(u.id).map(r => r.card_id));
     const ORDER = Object.keys(CLASS_LABEL);
     send(res, 200, catalog.sets.map(s => {
@@ -634,7 +723,7 @@ const routes = {
   },
 
   'GET /api/collection': (req, res, url) => {
-    const u = requireUser(req);
+    const u = targetUser(req, url);
     if (url.searchParams.get('set') === 'all') {
       // Toutes les extensions : format compact (une ligne par carte), le navigateur reconstruit les cartes
       const qty = new Map(q.ownedAll.all(u.id).map(r => [r.card_id, r.qty]));
@@ -725,6 +814,104 @@ const routes = {
     send(res, 200, { spent, gained, ...publicUser(after), coins: debit.coins, casino: 'lecaz' });
   },
 
+  // --- Profils publics ---
+  'GET /api/profile': (req, res, url) => {
+    const me = requireUser(req);
+    const u = q.userById.get(Number(url.searchParams.get('id')));
+    if (!u) throw new HttpError(404, 'Joueur introuvable');
+    const st = q.profileStats.get(u.id, u.id, u.id, u.id, u.id);
+    const total = CARD.size;
+    send(res, 200, {
+      id: u.id, name: u.name, avatar: u.avatar, createdAt: u.created_at, isAdmin: ADMINS.has(u.discord_id), isMe: u.id === me.id,
+      distinctCards: st.distinct_cards, totalCards: st.total_cards, packs: st.packs, trades: st.trades,
+      completion: st.distinct_cards / total, catalogSize: total,
+      showcase: showcaseOf(u.id),
+      pulls: q.userPulls.all(u.id).map(r => CARD.get(r.card_id) && { ...cardOut(CARD.get(r.card_id)), at: r.created_at }).filter(Boolean),
+    });
+  },
+
+  'GET /api/players': (req, res) => {
+    requireUser(req);
+    send(res, 200, db.prepare(`SELECT u.id, u.name, u.avatar, COUNT(o.card_id) AS distinct_cards FROM users u
+      LEFT JOIN owned o ON o.user_id = u.id GROUP BY u.id ORDER BY distinct_cards DESC, u.name`).all());
+  },
+
+  // Vitrine : ajoute ou retire une carte (on: true/false)
+  'POST /api/showcase': async (req, res) => {
+    const u = requireUser(req);
+    const { cardId, on } = await readJson(req);
+    if (!CARD.has(cardId)) throw new HttpError(400, 'Carte inconnue');
+    const result = tx(() => {
+      const cur = q.showcaseOf.all(u.id).map(r => r.card_id).filter(id => (q.ownedOne.get(u.id, id)?.qty || 0) > 0);
+      let next = cur.filter(id => id !== cardId);
+      if (on) {
+        if (!(q.ownedOne.get(u.id, cardId)?.qty > 0)) throw new HttpError(400, 'Tu ne possèdes pas cette carte');
+        if (next.length >= SHOWCASE_MAX) throw new HttpError(400, `Ta vitrine est pleine (${SHOWCASE_MAX} cartes max)`);
+        next.push(cardId);
+      }
+      q.showcaseClear.run(u.id);
+      next.forEach((id, i) => q.showcaseAdd.run(u.id, i, id));
+      return next;
+    });
+    send(res, 200, { showcase: result });
+  },
+
+  // --- Échanges entre joueurs ---
+  'GET /api/trades': (req, res) => {
+    const u = requireUser(req);
+    send(res, 200, q.tradesOf.all(u.id, u.id).map(t => tradeOut(t, u.id)));
+  },
+
+  'POST /api/trades': async (req, res) => {
+    const u = requireUser(req);
+    const body = await readJson(req);
+    const to = q.userById.get(Number(body.to));
+    if (!to || to.id === u.id) throw new HttpError(400, 'Choisis un autre joueur');
+    const give = cardList(body.give || []), want = cardList(body.want || []);
+    const givePP = Number(body.givePP || 0), wantPP = Number(body.wantPP || 0);
+    for (const n of [givePP, wantPP]) if (!Number.isInteger(n) || n < 0 || n > 1_000_000) throw new HttpError(400, 'Poképièces : entre 0 et 1 000 000');
+    if (!give.length && !want.length && !givePP && !wantPP) throw new HttpError(400, 'L\'échange est vide');
+    for (const [id, n] of give) if ((q.ownedOne.get(u.id, id)?.qty || 0) < n) throw new HttpError(400, `Tu n'as pas assez d'exemplaires de ${CARD.get(id).name}`);
+    for (const [id, n] of want) if ((q.ownedOne.get(to.id, id)?.qty || 0) < n) throw new HttpError(400, `${to.name} n'a pas assez d'exemplaires de ${CARD.get(id).name}`);
+    if (givePP > u.pokepieces) throw new HttpError(400, 'Tu n\'as pas assez de Poképièces');
+    const now = Date.now();
+    const r = q.insertTrade.run(u.id, to.id, JSON.stringify(give), JSON.stringify(want), givePP, wantPP,
+      String(body.message || '').trim().slice(0, 140) || null, now, now);
+    notify(to.id);
+    send(res, 200, { id: Number(r.lastInsertRowid) });
+  },
+
+  // Accepter (le destinataire), refuser (le destinataire) ou annuler (l'auteur)
+  'POST /api/trades/action': async (req, res) => {
+    const u = requireUser(req);
+    const { id, action } = await readJson(req);
+    const t = q.tradeById.get(Number(id));
+    if (!t) throw new HttpError(404, 'Échange introuvable');
+    if (t.status !== 'pending') throw new HttpError(409, 'Cet échange est déjà terminé');
+    if (action === 'cancel') {
+      if (t.from_user !== u.id) throw new HttpError(403, 'Ce n\'est pas ton échange');
+      q.setTradeStatus.run('cancelled', Date.now(), t.id);
+    } else if (action === 'refuse') {
+      if (t.to_user !== u.id) throw new HttpError(403, 'Ce n\'est pas ton échange');
+      q.setTradeStatus.run('refused', Date.now(), t.id);
+    } else if (action === 'accept') {
+      if (t.to_user !== u.id) throw new HttpError(403, 'Ce n\'est pas ton échange');
+      // Tout ou rien : on revérifie chaque carte et chaque solde au moment d'accepter
+      tx(() => {
+        for (const [cid, n] of JSON.parse(t.give)) { takeCard(t.from_user, cid, n); giveCard(t.to_user, cid, n); }
+        for (const [cid, n] of JSON.parse(t.want)) { takeCard(t.to_user, cid, n); giveCard(t.from_user, cid, n); }
+        if (t.give_pp) { changeCoins(t.from_user, -t.give_pp, `echange:${t.id}`, 'pp'); changeCoins(t.to_user, t.give_pp, `echange:${t.id}`, 'pp'); }
+        if (t.want_pp) { changeCoins(t.to_user, -t.want_pp, `echange:${t.id}`, 'pp'); changeCoins(t.from_user, t.want_pp, `echange:${t.id}`, 'pp'); }
+        if (q.setTradeStatus.run('accepted', Date.now(), t.id).changes !== 1) throw new HttpError(409, 'Cet échange est déjà terminé');
+      });
+    } else {
+      throw new HttpError(400, 'Action inconnue');
+    }
+    notify(t.from_user);
+    notify(t.to_user);
+    send(res, 200, tradeOut({ ...q.tradeById.get(t.id), ...q.tradesOf.all(u.id, u.id).find(x => x.id === t.id) }, u.id));
+  },
+
   // --- Admin (comptes listés dans ADMIN_DISCORD_IDS) ---
   'GET /api/admin/users': (req, res) => {
     requireAdmin(req);
@@ -795,7 +982,7 @@ const routes = {
   'GET /api/feed': (req, res) => {
     send(res, 200, q.feed.all().map(r => {
       const c = CARD.get(r.card_id);
-      return c ? { ...cardOut(c), by: r.name, at: r.created_at } : null;
+      return c ? { ...cardOut(c), by: r.name, byId: r.uid, at: r.created_at } : null;
     }).filter(Boolean));
   },
 

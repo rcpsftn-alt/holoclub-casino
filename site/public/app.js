@@ -80,6 +80,13 @@ function listen() {
     if (!state.me) return;
     if (d.freePacks !== undefined && d.freePacks > (state.me.freePacks || 0) && !document.hidden) toast(`🎁 +${d.freePacks - (state.me.freePacks || 0)} booster(s) gratuit(s) !`);
     syncFree(d);
+    if (d.tradesPending !== undefined && d.tradesPending !== state.me.tradesPending) {
+      if (d.tradesPending > (state.me.tradesPending || 0) && !document.hidden) toast('⇄ Nouvelle proposition d\'échange !');
+      state.me.tradesPending = d.tradesPending;
+      const b = $('#trade-badge');
+      if (b) { b.hidden = !d.tradesPending; b.textContent = d.tradesPending || ''; }
+      if (route() === 'echanges') viewTrades();
+    }
     for (const key of ['coins', 'pokepieces']) {
       if (d[key] === undefined || d[key] === state.me[key]) continue;
       const diff = d[key] - state.me[key];
@@ -119,6 +126,7 @@ const ICONS = {
   shop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M5 8h14M10 3l-1 5M14 3l1 5"/></svg>',
   binder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="9" rx="1.5"/><rect x="3" y="15" width="7" height="6" rx="1.5"/><rect x="14" y="15" width="7" height="6" rx="1.5"/></svg>',
   admin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/></svg>',
+  trade: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h13l-4-4M17 17H4l4 4"/></svg>',
   board: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4zM17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/></svg>',
 };
 const LOGO = '<svg class="logo-mark" viewBox="0 0 64 64"><use href="#mark"/></svg>';
@@ -145,18 +153,21 @@ function render() {
           <div class="coins pp" title="Poképièces : pour ouvrir des boosters">${coinIcon('pokepieces')}<span id="val-pokepieces">${fmt(state.shown.pokepieces)}</span></div>
           <div class="coins cc" title="CasinoCoins : les jetons du casino Discord">${coinIcon('coins')}<span id="val-coins">${fmt(state.shown.coins)}</span></div>
         </div>
-        <button class="avatar-btn" data-action="logout" title="Se déconnecter">${avatarHTML(state.me)}</button>
+        <a class="avatar-btn" href="#/profil/${state.me.id}" title="Mon profil">${avatarHTML(state.me)}</a>
       </div>
     </header>
     <nav class="tabbar">
-      ${[['boutique', 'Boutique', 'shop'], ['classeur', 'Classeur', 'binder'], ['classement', 'Classement', 'board'],
+      ${[['boutique', 'Boutique', 'shop'], ['classeur', 'Classeur', 'binder'], ['echanges', 'Échanges', 'trade'], ['classement', 'Classement', 'board'],
         ...(state.me.isAdmin ? [['admin', 'Admin', 'admin']] : [])]
-        .map(([k, l, i]) => `<a href="#/${k}" class="tab ${r === k ? 'active' : ''}" style="text-decoration:none">${ICONS[i]}${l}</a>`).join('')}
+        .map(([k, l, i]) => `<a href="#/${k}" class="tab ${r.split('/')[0] === k ? 'active' : ''}" style="text-decoration:none">${ICONS[i]}${l}${k === 'echanges' ? `<span class="tab-badge" id="trade-badge" ${state.me.tradesPending ? '' : 'hidden'}>${state.me.tradesPending || ''}</span>` : ''}</a>`).join('')}
     </nav>
     <main id="view"></main>`;
   setBalance('coins', state.me.coins);
   setBalance('pokepieces', state.me.pokepieces);
-  ({ boutique: viewShop, classeur: viewBinder, classement: viewBoard, ...(state.me.isAdmin ? { admin: viewAdmin } : {}) }[r] || viewShop)();
+  const [page, arg] = r.split('/');
+  if (page === 'profil') return viewProfile(Number(arg) || state.me.id);
+  if (page === 'echange' && arg) return viewTradeBuilder(Number(arg));
+  ({ boutique: viewShop, classeur: viewBinder, echanges: viewTrades, classement: viewBoard, ...(state.me.isAdmin ? { admin: viewAdmin } : {}) }[page] || viewShop)();
 }
 
 function renderLogin() {
@@ -198,7 +209,7 @@ async function viewShop() {
   renderSets();
   $('#shop-search').addEventListener('input', e => { state.shopSearch = e.target.value; renderSeries(); renderSets(); });
   $('#feed').innerHTML = feed.length
-    ? feed.map((c, i) => `<button class="feed-item" data-action="zoom-feed" data-i="${i}">${cardHTML(c, { low: true })}<b>${esc(c.name)}</b>par ${esc(c.by)}</button>`).join('')
+    ? feed.map((c, i) => `<button class="feed-item" data-action="zoom-feed" data-i="${i}">${cardHTML(c, { low: true })}<b>${esc(c.name)}</b>par <a href="#/profil/${c.byId}" class="plink">${esc(c.by)}</a></button>`).join('')
     : '<p class="empty">Personne n\'a encore tiré de grosse carte. À toi de jouer !</p>';
 }
 
@@ -376,7 +387,7 @@ const CLS_NAME = { C: 'Commune', U: 'Peu commune', R: 'Rare', RH: 'Rare holo', H
 async function viewExtensions() {
   const v = $('#view');
   state.ext ||= { show: 'all', sort: 'cards', q: '' };
-  v.innerHTML = `<h1>Classeur</h1>
+  v.innerHTML = `${collBanner()}<h1>${state.collUser ? `Classeur de ${esc(state.collUser.name)}` : 'Classeur'}</h1>
     <button class="all-cards" data-action="binder-open" data-set="all">📚 <b>Toutes les cartes</b><span id="all-count"></span><i>→</i></button>
     <div class="ext-bar">
       <span id="ext-count" class="ext-count"></span>
@@ -388,7 +399,7 @@ async function viewExtensions() {
     </div>
     <div id="ext-grid" class="ext-grid"><p class="empty">Chargement…</p></div>`;
   $('#ext-search').addEventListener('input', e => { state.ext.q = e.target.value; drawExtensions(); });
-  state.summary = await api('/api/collection/summary');
+  state.summary = await api(`/api/collection/summary${state.collUser ? `?user=${state.collUser.id}` : ''}`);
   drawExtensions();
 }
 
@@ -425,7 +436,7 @@ async function viewBinder() {
   const v = $('#view');
   if (!state.sets.length) Object.assign(state, await api('/api/sets'));
   const all = state.binderSet === 'all';
-  v.innerHTML = `<h1>Classeur</h1>
+  v.innerHTML = `${collBanner()}<h1>${state.collUser ? `Classeur de ${esc(state.collUser.name)}` : 'Classeur'}</h1>
     <button class="chip back-chip" data-action="binder-open" data-set="">← Toutes les extensions</button>
     <label class="binder-pick">Extension
       <select id="binder-set">
@@ -438,7 +449,7 @@ async function viewBinder() {
     <div id="binder"><p class="empty">Chargement${all ? ' des ' + fmt(state.sets.reduce((n, s) => n + s.total, 0)) + ' cartes' : ''}…</p></div>`;
   $('#binder-set').addEventListener('change', e => { state.binderSet = e.target.value; viewBinder(); });
   $('#binder-search').addEventListener('input', e => { state.binderSearch = e.target.value; drawBinder(); });
-  const data = await api(`/api/collection?set=${encodeURIComponent(state.binderSet)}`);
+  const data = await api(`/api/collection?set=${encodeURIComponent(state.binderSet)}${state.collUser ? `&user=${state.collUser.id}` : ''}`);
   state.binderCards = data.all ? expandAll(data) : data.cards;
   state.binderAll = !!data.all;
   drawBinder();
@@ -474,7 +485,7 @@ function drawBinder() {
   $('#binder').innerHTML = `
     <div class="binder-head">
       <div class="binder-stats"><b>${fmt(owned)}</b> / ${fmt(cards.length)} cartes · ${fmt(doubles)} double${doubles > 1 ? 's' : ''}</div>
-      <button class="btn" data-action="sell" ${gain ? '' : 'disabled'}>Revendre les doubles ${coinIcon('pokepieces', true)}+${fmt(gain)}</button>
+      ${state.collUser ? '' : `<button class="btn" data-action="sell" ${gain ? '' : 'disabled'}>Revendre les doubles ${coinIcon('pokepieces', true)}+${fmt(gain)}</button>`}
     </div>
     <div class="filters chips">${[['all', 'Toutes'], ['owned', 'Possédées'], ['missing', 'Manquantes'], ['doubles', 'Doubles']]
       .map(([k, l]) => `<button class="chip ${state.filter === k ? 'active' : ''}" data-action="filter" data-filter="${k}">${l}</button>`).join('')}</div>
@@ -545,7 +556,7 @@ function drawAdminUsers() {
     <article class="admin-user" data-user="${u.id}">
       <div class="au-top">
         ${avatarHTML(u)}
-        <div class="au-name"><b>${esc(u.name)}</b>${u.isAdmin ? ' <span class="cls cls-UR">admin</span>' : ''}
+        <div class="au-name"><b><a class="plink" href="#/profil/${u.id}">${esc(u.name)}</a></b>${u.isAdmin ? ' <span class="cls cls-UR">admin</span>' : ''}
           <small>inscrit ${ago(u.createdAt)} · dernier booster ${ago(u.lastOpen)}</small></div>
       </div>
       <div class="au-stats">
@@ -598,7 +609,7 @@ async function loadOpens(reset) {
     <div class="open-row">
       ${avatarHTML(o)}
       <div class="or-main">
-        <div><b>${esc(o.name)}</b> · ${esc(o.setName)}${o.count > 1 ? ` · <b>x${o.count}</b>` : ''}</div>
+        <div><b><a class="plink" href="#/profil/${o.userId}">${esc(o.name)}</a></b> · ${esc(o.setName)}${o.count > 1 ? ` · <b>x${o.count}</b>` : ''}</div>
         <small>${ago(o.at)} · ${o.freeUsed ? `🎁 ${o.freeUsed} gratuit${o.freeUsed > 1 ? 's' : ''}` : ''}${o.freeUsed && o.paidPP ? ' + ' : ''}${o.paidPP ? `${fmt(o.paidPP)} Poképièces` : ''}${o.nbCards ? ` · ${o.nbCards} cartes` : ''}</small>
         ${o.hits.length ? `<div class="or-hits">${o.hits.slice(0, 12).map(c => `<span class="hit" title="${esc(c.name)} · ${esc(c.rarity)}"><img src="${esc(c.image)}/low.webp" alt="" loading="lazy"><i class="cls cls-${esc(c.cls)}">${esc(c.classLabel)}</i></span>`).join('')}${o.hits.length > 12 ? `<span class="hit-more">+${o.hits.length - 12}</span>` : ''}</div>`
           : o.nbCards == null ? '<small class="muted">détail des cartes non enregistré (ancienne ouverture)</small>' : '<small class="muted">pas de holo</small>'}
@@ -616,13 +627,151 @@ async function loadAdminLog() {
     ${l.reason ? `<i>« ${esc(l.reason)} »</i>` : ''}</span></div>`).join('') || '<p class="empty">Aucun don pour l\'instant.</p>';
 }
 
+// ---------- Collection d'un autre joueur : bandeau ----------
+function collBanner() {
+  if (!state.collUser) return '';
+  return `<div class="coll-banner">${avatarHTML(state.collUser)}<span>Tu regardes la collection de <b>${esc(state.collUser.name)}</b></span>
+    <a class="chip" href="#/profil/${state.collUser.id}">Profil</a><button class="chip" data-action="my-collection">Ma collection</button></div>`;
+}
+
+// ---------- Profils ----------
+async function loadMyShowcase() {
+  try { const p = await api(`/api/profile?id=${state.me.id}`); state.myShowcase = p.showcase.map(c => c.id); } catch { state.myShowcase = []; }
+}
+
+async function viewProfile(id) {
+  const v = $('#view');
+  v.innerHTML = '<p class="empty">Chargement du profil…</p>';
+  let p;
+  try { p = await api(`/api/profile?id=${id}`); } catch (e) { v.innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
+  if (p.isMe) state.myShowcase = p.showcase.map(c => c.id);
+  state.profileCards = [...p.showcase, ...p.pulls].map(c => ({ ...c, mine: p.isMe }));
+  const since = new Date(p.createdAt).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
+  v.innerHTML = `
+    <section class="profile-head">
+      <div class="ph-avatar">${avatarHTML(p, 'avatar big')}</div>
+      <div class="ph-info">
+        <h1>${esc(p.name)} ${p.isAdmin ? '<span class="cls cls-UR">admin</span>' : ''}</h1>
+        <p class="sub">Membre depuis le ${since}</p>
+        <div class="ph-actions">
+          ${p.isMe ? '<a class="btn" href="#/echanges">⇄ Mes échanges</a><button class="btn" data-action="logout">Se déconnecter</button>'
+            : `<a class="btn btn-holo" href="#/echange/${p.id}">⇄ Proposer un échange</a>`}
+          <button class="btn" data-action="view-collection" data-user="${p.id}" data-name="${esc(p.name)}">📚 Voir la collection</button>
+          <button class="btn" data-action="copy-link">🔗 Copier le lien</button>
+        </div>
+      </div>
+    </section>
+    <div class="ph-stats">
+      <div><b>${(p.completion * 100).toFixed(1).replace('.', ',')} %</b><span>${fmt(p.distinctCards)} / ${fmt(p.catalogSize)} cartes uniques</span></div>
+      <div><b>${fmt(p.totalCards)}</b><span>cartes en tout</span></div>
+      <div><b>${fmt(p.packs)}</b><span>boosters ouverts</span></div>
+      <div><b>${fmt(p.trades)}</b><span>échanges</span></div>
+    </div>
+    <h2>⭐ ${p.isMe ? 'Ma vitrine' : 'Sa vitrine'} <small class="muted">${p.showcase.length}/6</small></h2>
+    <div class="vitrine">${p.showcase.map(c => `<button data-action="zoom-profile" data-id="${esc(c.id)}">${cardHTML(c)}</button>`).join('')
+      || `<p class="empty">${p.isMe ? 'Ta vitrine est vide. Ouvre une de tes cartes (classeur ou ouverture) et touche « ⭐ Mettre dans ma vitrine ».' : 'Vitrine vide pour l\'instant.'}</p>`}</div>
+    <h2>✨ Derniers gros tirages</h2>
+    <div class="grid">${p.pulls.map(c => `<button data-action="zoom-profile" data-id="${esc(c.id)}">${cardHTML(c, { low: true })}</button>`).join('') || '<p class="empty">Pas encore de grosse carte.</p>'}</div>`;
+}
+
+// ---------- Échanges ----------
+const TRADE_STATUS = { pending: 'En attente', accepted: '✅ Accepté', refused: '❌ Refusé', cancelled: 'Annulé' };
+
+async function viewTrades() {
+  const v = $('#view');
+  v.innerHTML = `<h1>Échanges</h1><p class="sub">Échange des cartes (et des Poképièces) avec les autres joueurs.</p>
+    <div class="trade-new"><label>Proposer un échange à
+      <select id="trade-to"><option value="">Choisis un joueur…</option></select></label></div>
+    <div id="trades"><p class="empty">Chargement…</p></div>`;
+  const [players, trades] = await Promise.all([api('/api/players'), api('/api/trades')]);
+  $('#trade-to').insertAdjacentHTML('beforeend', players.filter(x => x.id !== state.me.id)
+    .map(x => `<option value="${x.id}">${esc(x.name)} (${fmt(x.distinct_cards)} cartes)</option>`).join(''));
+  $('#trade-to').addEventListener('change', e => { if (e.target.value) location.hash = `#/echange/${e.target.value}`; });
+  state.trades = trades;
+  const side = (cards, pp) => `<div class="tr-cards">${cards.map(c => `<div class="tr-card" title="${esc(c.name)} · ${esc(c.setName || '')}">${cardHTML(c, { low: true, qty: c.n })}</div>`).join('')}
+    ${pp ? `<div class="tr-pp">${coinIcon('pokepieces', true)} ${fmt(pp)}</div>` : ''}${!cards.length && !pp ? '<span class="muted">rien</span>' : ''}</div>`;
+  const row = t => {
+    const other = t.mine ? t.to : t.from;
+    return `<article class="trade ${t.status}">
+      <div class="tr-head">${avatarHTML(other)}<span>${t.mine ? 'Proposé à' : 'Proposé par'} <a class="plink" href="#/profil/${other.id}">${esc(other.name)}</a></span>
+        <small>${ago(t.updatedAt)} · ${TRADE_STATUS[t.status]}</small></div>
+      ${t.message ? `<p class="tr-msg">« ${esc(t.message)} »</p>` : ''}
+      <div class="tr-sides">
+        <div><small>${t.mine ? 'Tu donnes' : `${esc(t.from.name)} donne`}</small>${side(t.give, t.givePP)}</div>
+        <div class="tr-arrow">⇄</div>
+        <div><small>${t.mine ? `Tu reçois` : 'Tu donnes'}</small>${side(t.want, t.wantPP)}</div>
+      </div>
+      ${t.status === 'pending' ? `<div class="tr-actions">${t.mine
+        ? `<button class="btn" data-action="trade-act" data-act="cancel" data-id="${t.id}">Annuler</button>`
+        : `<button class="btn btn-holo" data-action="trade-act" data-act="accept" data-id="${t.id}">Accepter</button>
+           <button class="btn" data-action="trade-act" data-act="refuse" data-id="${t.id}">Refuser</button>`}</div>` : ''}
+    </article>`;
+  };
+  const pending = trades.filter(t => t.status === 'pending'), done = trades.filter(t => t.status !== 'pending');
+  $('#trades').innerHTML = `
+    <h2>En cours (${pending.length})</h2>${pending.map(row).join('') || '<p class="empty">Aucun échange en cours.</p>'}
+    <h2>Historique</h2>${done.map(row).join('') || '<p class="empty">Pas encore d\'échange terminé.</p>'}`;
+}
+
+// Préparer un échange avec un joueur : on choisit ses cartes et les siennes
+async function viewTradeBuilder(otherId) {
+  const v = $('#view');
+  v.innerHTML = '<p class="empty">Chargement des collections…</p>';
+  const [other, mine, theirs] = await Promise.all([
+    api(`/api/profile?id=${otherId}`), api('/api/collection?set=all'), api(`/api/collection?set=all&user=${otherId}`),
+  ]);
+  if (other.isMe) { location.hash = '#/echanges'; return; }
+  const owned = d => expandAll(d).filter(c => c.qty > 0);
+  const tb = state.tb = { other, give: [], want: [], pools: { give: owned(mine), want: owned(theirs) }, q: { give: '', want: '' }, dbl: { give: true, want: false } };
+  v.innerHTML = `<h1>Échange avec ${esc(other.name)}</h1>
+    <p class="sub">Choisis ce que tu donnes et ce que tu demandes. ${esc(other.name)} devra accepter.</p>
+    <div class="tb">
+      ${['give', 'want'].map(k => `<section class="tb-side">
+        <h2>${k === 'give' ? '🎁 Tu donnes' : `🙏 Tu demandes à ${esc(other.name)}`}</h2>
+        <div class="tb-picked" id="tb-picked-${k}"></div>
+        <label class="tb-pp">${coinIcon('pokepieces', true)} Poképièces<input type="number" min="0" step="1" id="tb-pp-${k}" placeholder="0"></label>
+        <div class="tb-tools"><input type="search" class="binder-search" id="tb-q-${k}" placeholder="Chercher une carte…">
+          <label class="tb-dbl"><input type="checkbox" id="tb-dbl-${k}" ${tb.dbl[k] ? 'checked' : ''}> doubles seulement</label></div>
+        <div class="tb-pool" id="tb-pool-${k}"></div>
+      </section>`).join('')}
+    </div>
+    <label class="tb-msg">Message (facultatif)<input id="tb-msg" maxlength="140" placeholder="ex. ton Dracaufeu contre mes 2 holos ?"></label>
+    <div class="tb-send"><button class="btn btn-holo" data-action="trade-send">Envoyer la proposition</button>
+      <a class="btn" href="#/profil/${other.id}">Annuler</a></div>`;
+  for (const k of ['give', 'want']) {
+    $(`#tb-q-${k}`).addEventListener('input', e => { tb.q[k] = e.target.value; drawPool(k); });
+    $(`#tb-dbl-${k}`).addEventListener('change', e => { tb.dbl[k] = e.target.checked; drawPool(k); });
+    drawPool(k); drawPicked(k);
+  }
+}
+
+function drawPool(k) {
+  const tb = state.tb, q = norm(tb.q[k]).trim();
+  const picked = id => tb[k].filter(x => x === id).length;
+  const list = tb.pools[k].filter(c => (!tb.dbl[k] || c.qty > 1) && (!q || norm(c.name).includes(q)) && picked(c.id) < c.qty)
+    .sort((a, b) => rankOf(a) - rankOf(b)).slice(0, 60);
+  $(`#tb-pool-${k}`).innerHTML = list.map(c => `<button data-action="tb-add" data-k="${k}" data-id="${esc(c.id)}" title="${esc(c.name)} · ${esc(c.setName)}">
+    ${cardHTML(c, { low: true, qty: c.qty - picked(c.id) })}</button>`).join('')
+    || `<p class="empty">${tb.dbl[k] ? 'Aucun double. Décoche « doubles seulement ».' : 'Aucune carte.'}</p>`;
+}
+
+function drawPicked(k) {
+  const tb = state.tb;
+  const counts = new Map();
+  for (const id of tb[k]) counts.set(id, (counts.get(id) || 0) + 1);
+  $(`#tb-picked-${k}`).innerHTML = counts.size ? [...counts].map(([id, n]) => {
+    const c = tb.pools[k].find(x => x.id === id);
+    return `<button data-action="tb-remove" data-k="${k}" data-id="${esc(id)}" title="Retirer">${cardHTML(c, { low: true, qty: n })}<span class="tb-x">✕</span></button>`;
+  }).join('') : '<p class="muted">Touche une carte en dessous pour l\'ajouter.</p>';
+}
+
 // ---------- Classement ----------
 async function viewBoard() {
   const v = $('#view');
   v.innerHTML = '<h1>Classement</h1><p class="sub">Les plus riches et les meilleurs collectionneurs.</p><div class="boards" id="boards"></div>';
   const { coins, cards } = await api('/api/leaderboard');
   const list = (rows, val) => rows.length ? rows.map((r, i) => `
-    <div class="row"><span class="rank">${i + 1}</span>${avatarHTML(r)}<span class="name">${esc(r.name)}</span><span class="val">${val(r)}</span></div>`).join('')
+    <a class="row" href="${r.id ? `#/profil/${r.id}` : `#/classement`}"><span class="rank">${i + 1}</span>${avatarHTML(r)}<span class="name">${esc(r.name)}</span><span class="val">${val(r)}</span></a>`).join('')
     : '<p class="empty">Personne pour l\'instant.</p>';
   $('#boards').innerHTML = `
     ${coins ? `<section class="board"><h2>💰 Les plus riches du casino</h2>${list(coins, r => `${coinIcon('coins')}${fmt(r.coins)}`)}</section>` : ''}
@@ -642,6 +791,7 @@ async function openPack(setId, free = false, count = 1) {
   setBalance('pokepieces', result.pokepieces);
   syncFree(result);
   const multi = count > 1;
+  for (const c of result.packs.flat()) c.mine = true; // cartes que je viens d'obtenir (vitrine possible)
   opening = { set, pack, packs: result.packs, cards: multi ? result.packs.flat() : result.cards, i: 0, revealed: false, setId, multi,
               freeUsed: result.freeUsed, paid: result.paid };
 
@@ -814,7 +964,9 @@ function showZoom(c) {
     </div>
     <div class="zoom-info"><h3>${esc(c.name)}</h3><span class="tier-tag tier-${c.tier}">${esc(c.rarity || TIER[c.tier])}</span>
     <p>${c.setName ? `${esc(c.setName)} · ` : ''}n°${esc(c.number)}${c.qty ? ` · ${c.qty} exemplaire${c.qty > 1 ? 's' : ''}` : c.qty === 0 ? ' · pas encore obtenue' : ''}</p>
-    <p class="small">Touche la carte pour voir ses chances au dos</p></div></div>`;
+    <p class="small">Touche la carte pour voir ses chances au dos</p>
+    ${!state.collUser && (c.qty > 0 || c.mine) ? `<button class="btn vitrine-btn" data-action="showcase-toggle" data-id="${esc(c.id)}">${state.myShowcase?.includes(c.id) ? '✕ Retirer de ma vitrine' : '⭐ Mettre dans ma vitrine'}</button>` : ''}
+    </div></div>`;
 }
 zoom.addEventListener('pointermove', e => {
   const flip = $('.flipcard', zoom);
@@ -852,6 +1004,48 @@ document.addEventListener('click', async e => {
   if (a === 'close-zoom') { zoom.hidden = true; return; }
   if (a === 'flip-card') { el.classList.toggle('flipped'); return; }
   if (a === 'zoom-card') return showZoom(opening.cards.find(c => c.id === el.dataset.id));
+  if (a === 'view-collection') { state.collUser = { id: Number(el.dataset.user), name: el.dataset.name }; if (state.collUser.id === state.me.id) state.collUser = null; state.binderSet = null; location.hash = '#/classeur'; if (route() === 'classeur') viewBinder(); return; }
+  if (a === 'my-collection') { state.collUser = null; state.binderSet = null; return viewBinder(); }
+  if (a === 'copy-link') { navigator.clipboard?.writeText(location.href).then(() => toast('Lien copié')); return; }
+  if (a === 'zoom-profile') return showZoom(state.profileCards.find(c => c.id === el.dataset.id));
+  if (a === 'showcase-toggle') {
+    const on = !state.myShowcase?.includes(el.dataset.id);
+    try {
+      const r = await api('/api/showcase', { cardId: el.dataset.id, on });
+      state.myShowcase = r.showcase;
+      el.textContent = on ? '✕ Retirer de ma vitrine' : '⭐ Mettre dans ma vitrine';
+      toast(on ? '⭐ Ajoutée à ta vitrine' : 'Retirée de ta vitrine');
+      if (route().startsWith('profil/')) render();
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
+  if (a === 'tb-add' || a === 'tb-remove') {
+    const tb = state.tb, k = el.dataset.k;
+    if (a === 'tb-add') { if (tb[k].length >= 20) return toast('20 cartes maximum de chaque côté', true); tb[k].push(el.dataset.id); }
+    else tb[k].splice(tb[k].indexOf(el.dataset.id), 1);
+    drawPool(k); drawPicked(k);
+    return;
+  }
+  if (a === 'trade-send') {
+    const tb = state.tb;
+    const body = { to: tb.other.id, give: tb.give, want: tb.want, givePP: Math.trunc(Number($('#tb-pp-give').value) || 0),
+      wantPP: Math.trunc(Number($('#tb-pp-want').value) || 0), message: $('#tb-msg').value };
+    el.disabled = true;
+    try { await api('/api/trades', body); toast(`Proposition envoyée à ${tb.other.name} !`); location.hash = '#/echanges'; }
+    catch (err) { toast(err.message, true); el.disabled = false; }
+    return;
+  }
+  if (a === 'trade-act') {
+    const act = el.dataset.act;
+    if (act === 'accept' && !confirm('Accepter cet échange ? Les cartes et Poképièces seront échangées tout de suite.')) return;
+    try {
+      await api('/api/trades/action', { id: Number(el.dataset.id), action: act });
+      toast({ accept: '✅ Échange réussi !', refuse: 'Échange refusé', cancel: 'Échange annulé' }[act]);
+      if (act === 'accept') { const me = await api('/api/me'); state.me.tradesPending = me.tradesPending; setBalance('pokepieces', me.pokepieces); state.sets = []; }
+      viewTrades();
+    } catch (err) { toast(err.message, true); viewTrades(); }
+    return;
+  }
   if (a === 'binder-open') { state.binderSet = el.dataset.set || null; state.filter = 'all'; state.binderSearch = ''; window.scrollTo(0, 0); return viewBinder(); }
   if (a === 'ext-show') { state.ext.show = el.dataset.k; return viewExtensions(); }
   if (a === 'ext-sort') { state.ext.sort = el.dataset.k; return viewExtensions(); }
@@ -887,7 +1081,7 @@ document.addEventListener('click', async e => {
     return refreshConvert();
   }
   if (a === 'logout') {
-    if (!el.dataset.armed) { el.dataset.armed = 1; toast('Touche encore ton avatar pour te déconnecter'); setTimeout(() => delete el.dataset.armed, 3000); return; }
+    if (!confirm('Se déconnecter ?')) return;
     await api('/auth/logout', {});
     events?.close();
     state.me = null;
@@ -950,6 +1144,7 @@ document.addEventListener('visibilitychange', refreshCasino);
     state.me = await api('/api/me');
     state.shown = { coins: state.me.coins, pokepieces: state.me.pokepieces };
     syncFree(state.me);
+    loadMyShowcase();
     if (location.search) history.replaceState(null, '', '/' + location.hash);
     listen();
   } catch { state.me = null; }
