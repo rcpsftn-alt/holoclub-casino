@@ -56,6 +56,8 @@ if (!fs.existsSync(CARDS_FILE)) {
   console.error('Pas de data/cards.json. Lance "npm run cards" (vraies cartes TCGdex) ou "npm run demo-cards".');
   process.exit(1);
 }
+// Un booster revendu en entier ne doit jamais rapporter plus que cette part de son prix (sinon, argent infini)
+const MAX_RESALE = 0.8;
 const catalog = JSON.parse(fs.readFileSync(CARDS_FILE, 'utf8'));
 const CARD = new Map();       // id -> carte
 const SET = new Map();        // id -> extension
@@ -77,6 +79,13 @@ for (const set of catalog.sets) {
   set.pack = packFor(set);
   const { classChance, cardChance } = packStats(set.pack, pools);
   for (const c of set.cards) c.odds = cardChance[c.cls] || 0;
+  // Revente : une rareté garantie dans chaque booster (Pikachu des 30 ans, rares de Célébrations…) se revend
+  // comme une commune, sinon ouvrir puis revendre rapporterait plus que le prix du booster.
+  const guaranteed = new Set(set.pack.slots.map(sl => Object.entries(slotOdds(sl, pools))).filter(o => o.length === 1).map(o => o[0][0]));
+  set.sell = Object.fromEntries(Object.keys(pools).map(k => [k, guaranteed.has(k) ? Math.min(SELL_VALUE[k], SELL_VALUE.C) : SELL_VALUE[k]]));
+  for (const c of set.cards) c.sell = set.sell[c.cls] ?? SELL_VALUE[c.cls];
+  set.resale = set.pack.slots.reduce((n, sl) => n + Object.entries(slotOdds(sl, pools)).reduce((m, [k, p]) => m + p * set.sell[k], 0), 0);
+  if (set.resale > set.pack.price * MAX_RESALE) console.warn(`⚠️  ${set.name} : la revente d'un booster rapporte ${Math.round(set.resale)} pour un prix de ${set.pack.price}`);
   set.rates = Object.entries(classChance)
     .sort(([a], [b]) => Object.keys(CLASS_LABEL).indexOf(a) - Object.keys(CLASS_LABEL).indexOf(b))
     .map(([cls, chance]) => ({ cls, label: CLASS_LABEL[cls], chance, count: pools[cls].length }));
@@ -639,6 +648,9 @@ function missionsOf(u) {
   return out;
 }
 
+const OPEN_GAP_MS = 1000;
+const lastOpenAt = new Map();
+
 // ---------- Ouvertures : tirage + pity + ajout des cartes (à appeler dans une transaction) ----------
 // lastSlot : poids de la dernière carte (booster doré) ; le pity force une hyper rare au PITY_MAX-ième booster
 function drawAndGive(userId, set, count, lastSlot = null) {
@@ -909,6 +921,10 @@ const routes = {
 
   'POST /api/open': async (req, res) => {
     const u = requireUser(req);
+    // Anti-script : une ouverture toutes les OPEN_GAP_MS au plus par joueur (l'animation dure bien plus longtemps)
+    const now = Date.now();
+    if (now - (lastOpenAt.get(u.id) || 0) < OPEN_GAP_MS) throw new HttpError(429, 'Doucement ! Attends une seconde entre deux ouvertures');
+    lastOpenAt.set(u.id, now);
     const body = await readJson(req);
     if (body.theme) return openTheme(u, res);
     const set = body.setId === MYSTERY_SET.id ? MYSTERY_SET : SET.get(body.setId);
@@ -1048,11 +1064,11 @@ const routes = {
       const locked = new Set(q.locksOf.all(u.id).map(r => r.card_id));
       return send(res, 200, {
         all: true,
-        classes: { label: CLASS_LABEL, sell: SELL_VALUE },
+        classes: { label: CLASS_LABEL },
         sets: catalog.sets.map(s => ({ id: s.id, name: s.name, rates: Object.fromEntries(s.rates.map(r => [r.cls, r.chance])) })),
-        fields: ['id', 'name', 'image', 'number', 'tier', 'rarity', 'set', 'cls', 'odds', 'qty', 'lang', 'locked'],
+        fields: ['id', 'name', 'image', 'number', 'tier', 'rarity', 'set', 'cls', 'odds', 'qty', 'lang', 'locked', 'sell'],
         cards: catalog.sets.flatMap((s, si) => s.cards.map(c =>
-          [c.id, c.name, c.image, c.number, c.tier, c.rarity, si, c.cls, +c.odds.toPrecision(4), qty.get(c.id) || 0, c.lang || 0, locked.has(c.id) ? 1 : 0])),
+          [c.id, c.name, c.image, c.number, c.tier, c.rarity, si, c.cls, +c.odds.toPrecision(4), qty.get(c.id) || 0, c.lang || 0, locked.has(c.id) ? 1 : 0, c.sell])),
       });
     }
     const set = SET.get(url.searchParams.get('set'));
@@ -1061,7 +1077,7 @@ const routes = {
     const locked = new Set(q.locksOf.all(u.id).map(r => r.card_id));
     send(res, 200, {
       set: { id: set.id, name: set.name, logo: set.logo },
-      cards: set.cards.map(c => cardOut(c, { qty: qty.get(c.id) || 0, sell: SELL_VALUE[c.cls], locked: locked.has(c.id) })),
+      cards: set.cards.map(c => cardOut(c, { qty: qty.get(c.id) || 0, sell: c.sell, locked: locked.has(c.id) })),
     });
   },
 
@@ -1094,7 +1110,7 @@ const routes = {
         if (!c || locked.has(c.id) || (body.setId && c.setId !== body.setId)) continue;
         const extra = row.qty - 1;
         sold += extra;
-        gained += extra * SELL_VALUE[c.cls];
+        gained += extra * c.sell;
         q.setQty.run(1, u.id, row.card_id);
       }
       if (gained > 0) changeCoins(u.id, gained, 'revente doubles', 'pp');

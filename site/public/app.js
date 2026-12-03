@@ -511,7 +511,7 @@ function expandAll(d) {
     return {
       id: r[f.id], name: r[f.name], image: r[f.image], number: r[f.number], tier: r[f.tier], rarity: r[f.rarity], cls,
       odds: r[f.odds], qty: r[f.qty], lang: r[f.lang] || undefined, locked: !!r[f.locked], setId: set.id, setName: set.name,
-      classLabel: d.classes.label[cls], classOdds: set.rates[cls] || 0, sell: d.classes.sell[cls],
+      classLabel: d.classes.label[cls], classOdds: set.rates[cls] || 0, sell: r[f.sell],
     };
   });
 }
