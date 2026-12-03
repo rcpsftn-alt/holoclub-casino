@@ -632,7 +632,7 @@ function drawAdminUsers() {
     <article class="admin-user" data-user="${u.id}">
       <div class="au-top">
         ${avatarHTML(u)}
-        <div class="au-name"><b><a class="plink" href="#/profil/${u.id}">${esc(u.name)}</a></b>${u.isAdmin ? ' <span class="cls cls-UR">admin</span>' : ''}
+        <div class="au-name"><b><a class="plink" href="#/profil/${u.id}">${esc(u.name)}</a></b>${u.isAdmin ? ' <span class="cls cls-UR">admin</span>' : ''}${u.badge ? ` <span class="badge-flag sm">${esc(u.badge)}</span>` : ''}
           <small>inscrit ${ago(u.createdAt)} · dernier booster ${ago(u.lastOpen)}</small></div>
       </div>
       <div class="au-stats">
@@ -652,6 +652,17 @@ function drawAdminUsers() {
           <button type="button" class="chip" data-action="admin-filter" data-user="${u.id}">Ses ouvertures</button>
         </div>
       </form>
+      <details class="au-badge" ${u.badge ? 'open' : ''}><summary>🏷️ Étiquette sur le profil${u.badge ? ` : <b>${esc(u.badge)}</b>` : ''}</summary>
+        <form data-form="badge" data-user="${u.id}">
+          <label>Étiquette<input name="badge" maxlength="20" placeholder="ex. TRICHEUR" value="${esc(u.badge)}"></label>
+          <label class="au-reason">Explication (visible sur le profil)<input name="note" maxlength="200" placeholder="facultatif" value="${esc(u.badgeNote)}"></label>
+          <div class="au-actions">
+            <button class="btn btn-holo">Enregistrer</button>
+            <button type="button" class="chip" data-action="admin-badge-quick" data-user="${u.id}" data-badge="TRICHEUR">TRICHEUR</button>
+            ${u.badge ? `<button type="button" class="chip" data-action="admin-badge-quick" data-user="${u.id}" data-badge="">✕ Retirer</button>` : ''}
+          </div>
+        </form>
+      </details>
     </article>`).join('') || '<p class="empty">Aucun joueur.</p>';
 }
 
@@ -1162,6 +1173,10 @@ document.addEventListener('click', async e => {
   if (a === 'close-opening') return closeOpening();
   if (a === 'again') { const { setId, multi } = opening; ov.classList.remove('recap-mode'); return openPack(setId, state.me.freePacks > 0, multi ? 10 : 1); }
   if (a === 'open10') return openPack(el.dataset.set, true, 10);
+  if (a === 'admin-badge-quick') {
+    const f = el.closest('form');
+    return adminBadge(Number(el.dataset.user), el.dataset.badge, el.dataset.badge ? f.note.value : '');
+  }
   if (a === 'go-booster') {
     zoom.hidden = true;
     state.goSet = el.dataset.set;
@@ -1330,7 +1345,21 @@ document.addEventListener('keydown', e => {
   }
 });
 
+async function adminBadge(userId, badge, note) {
+  if (badge && !note) note = '';
+  try {
+    await api('/api/admin/badge', { userId, badge, note });
+    toast(badge ? `🏷️ Étiquette « ${badge} » posée` : 'Étiquette retirée');
+    loadAdminUsers();
+  } catch (err) { toast(err.message, true); }
+}
+
 document.addEventListener('submit', async e => {
+  if (e.target.dataset.form === 'badge') {
+    e.preventDefault();
+    const f = e.target;
+    return adminBadge(Number(f.dataset.user), f.badge.value, f.note.value);
+  }
   if (e.target.dataset.form === 'give') {
     e.preventDefault();
     const f = e.target;

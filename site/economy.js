@@ -122,16 +122,52 @@ export const MYSTERY = {
     { R: 52, RH: 22, H1: 17, UR: 6, SH: 1, HR: 2 }],
 };
 
+// Vrais taux de la vraie vie, par extension (Écarlate et Violet, Méga-Évolution, 30 ans) : « 1 booster sur N »
+// pour chaque rareté. Source : TCGplayer Authentication Center (des milliers de boosters ouverts par extension),
+// relevé sur pullrates.com le 03/12/2026. Classes : H1 = double rare (+ HIGH-TECH / ACE SPEC, + Méga attaque,
+// + Futuristic au 30 ans), UR = ultra rare (+ chromatique ultra rare), IR, SIR, SH = chromatique, HR = hyper rare,
+// méga hyper rare ou rare noir blanc.
+// Rare noir blanc (Foudre Noire, Flamme Blanche) : aucune tirée sur 700 boosters, taux réel inconnu ; estimé à
+// 1 sur 1 000, entre l'estimation de pullrates (1 sur 500) et celle des méga hyper rares (1 sur 1 260 à 1 786).
+const per = (...n) => n.reduce((s, x) => s + 1 / x, 0); // plusieurs raretés réunies dans une classe
+export const SET_RATES = {
+  'sv01': { H1: 1 / 7, UR: 1 / 15, IR: 1 / 13, SIR: 1 / 32, HR: 1 / 54 },
+  'sv02': { H1: 1 / 7, UR: 1 / 15, IR: 1 / 13, SIR: 1 / 32, HR: 1 / 57 },
+  'sv03': { H1: 1 / 7, UR: 1 / 15, IR: 1 / 13, SIR: 1 / 32, HR: 1 / 52 },
+  'sv03.5': { H1: 1 / 8, UR: 1 / 16, IR: 1 / 12, SIR: 1 / 32, HR: 1 / 51 },
+  'sv04': { H1: 1 / 6, UR: 1 / 15, IR: 1 / 13, SIR: 1 / 47, HR: 1 / 82 },
+  'sv04.5': { H1: 1 / 6, UR: per(15, 13), IR: 1 / 14, SIR: 1 / 58, HR: 1 / 62, SH: 1 / 4 },
+  'sv05': { H1: per(6, 20), UR: 1 / 15, IR: 1 / 13, SIR: 1 / 86, HR: 1 / 139 },
+  'sv06': { H1: per(6, 20), UR: 1 / 15, IR: 1 / 13, SIR: 1 / 86, HR: 1 / 146 },
+  'sv06.5': { H1: per(6, 20), UR: 1 / 15, IR: 1 / 12, SIR: 1 / 67, HR: 1 / 118 },
+  'sv07': { H1: per(6, 20), UR: 1 / 15, IR: 1 / 13, SIR: 1 / 90, HR: 1 / 137 },
+  'sv08': { H1: per(6, 20), UR: 1 / 15, IR: 1 / 13, SIR: 1 / 87, HR: 1 / 188 },
+  'sv08.5': { H1: per(6, 21), UR: 1 / 13, SIR: 1 / 45, HR: 1 / 180 },
+  'sv09': { H1: 1 / 5, UR: 1 / 15, IR: 1 / 12, SIR: 1 / 86, HR: 1 / 137 },
+  'sv10': { H1: 1 / 5, UR: 1 / 16, IR: 1 / 12, SIR: 1 / 94, HR: 1 / 149 },
+  'sv10.5b': { H1: 1 / 5, UR: 1 / 17, IR: 1 / 6, SIR: 1 / 80, HR: 1 / 1000 },
+  'sv10.5w': { H1: 1 / 5, UR: 1 / 17, IR: 1 / 6, SIR: 1 / 80, HR: 1 / 1000 },
+  'me01': { H1: 1 / 5, UR: 1 / 12, IR: 1 / 9, SIR: 1 / 101, HR: 1 / 1260 },
+  'me02': { H1: 1 / 5, UR: 1 / 12, IR: 1 / 9, SIR: 1 / 80, HR: 1 / 1260 },
+  'me02.5': { H1: per(5, 29), UR: 1 / 21, IR: 1 / 9, SIR: 1 / 70, HR: 1 / 540 },
+  'me03': { H1: 1 / 5, UR: 1 / 12, IR: 1 / 9, SIR: 1 / 81, HR: 1 / 1786 },
+  'me04': { H1: 1 / 5, UR: 1 / 12, IR: 1 / 9, SIR: 1 / 83, HR: 1 / 956 },
+  'me05': { H1: 1 / 5, UR: 1 / 12, IR: 1 / 9, SIR: 1 / 80, HR: 1 / 1081 },
+  'me06': { H1: 1 / 5, UR: 1 / 12, IR: 1 / 9, SIR: 1 / 84, HR: 1 / 1250 },
+  '30th': { H1: per(5, 120), IR: 1 / 5, SIR: 1 / 21, RGB: 1 / 4000 },
+};
+
 // Sous-extensions sans booster à elles, mélangées dans le booster de leur extension mère
 export const SUBSETS = { sma: 'sm115' };
 
 export function packFor(set) {
-  if (set.id === MYSTERY.id) return { label: MYSTERY.label, price: PACK_PRICE, size: MYSTERY.slots.length, slots: MYSTERY.slots };
+  if (set.id === MYSTERY.id) return { label: MYSTERY.label, price: PACK_PRICE, size: MYSTERY.slots.length, slots: MYSTERY.slots, fixed: FIXED_CHANCE };
   const def = SPECIAL[set.id] || ERAS[SERIE_ERA[set.serie] || 'sv'];
   const hasShiny = set.cards.some(c => c.cls === 'SH');
   // Destinées Occultes, Destinées de Paldea… : un chromatique peut remplacer la reverse
   const slots = def.slots.map(s => (s === REVERSE && hasShiny ? { ...REVERSE, SH: 22 } : s));
-  return { label: def.label, price: def.price || PACK_PRICE, size: slots.length, slots };
+  // fixed : taux fixes par classe (vrais taux de l'extension s'ils sont connus, sinon hyper rare 1/400, Mew RGB 1/4 000)
+  return { label: def.label, price: def.price || PACK_PRICE, size: slots.length, slots, fixed: { ...FIXED_CHANCE, ...SET_RATES[set.id] } };
 }
 
 // ---------------------------------------------------------------------------
@@ -145,20 +181,20 @@ const FALLBACK = ['C', 'U', 'R', 'RH', 'H1', 'PIKA', 'UR', 'IR', 'SH', 'SIR', 'H
 export const FIXED_CHANCE = { HR: 1 / 400, RGB: 1 / 4000 };
 
 // Probabilités réelles d'un emplacement pour une extension donnée : { classe: probabilité }
-export function slotOdds(slot, pools) {
+export function slotOdds(slot, pools, fixedChance = FIXED_CHANCE) {
   const avail = Object.entries(slot).filter(([k, w]) => w > 0 && pools[k]?.length);
   if (!avail.length) {
     const k = FALLBACK.find(c => pools[c]?.length);
     return { [k]: 1 };
   }
-  const fixed = avail.filter(([k]) => FIXED_CHANCE[k] !== undefined);
-  const free = avail.filter(([k]) => FIXED_CHANCE[k] === undefined);
-  const fixedTotal = fixed.reduce((s, [k]) => s + FIXED_CHANCE[k], 0);
+  const fixed = avail.filter(([k]) => fixedChance[k] !== undefined);
+  const free = avail.filter(([k]) => fixedChance[k] === undefined);
+  const fixedTotal = fixed.reduce((s, [k]) => s + fixedChance[k], 0);
   const rest = free.length ? 1 - fixedTotal : 0;
   const total = free.reduce((s, [, w]) => s + w, 0);
   return Object.fromEntries([
     ...free.map(([k, w]) => [k, (w / total) * rest]),
-    ...fixed.map(([k]) => [k, FIXED_CHANCE[k] / (free.length ? 1 : fixedTotal)]),
+    ...fixed.map(([k]) => [k, fixedChance[k] / (free.length ? 1 : fixedTotal)]),
   ]);
 }
 
@@ -174,14 +210,14 @@ function pick(odds) {
 // Tire un booster. pools = { classe: [cartes] }. Les cartes sortent dans l'ordre des emplacements (hit à la fin).
 export function drawPack(pack, pools) {
   return pack.slots.map(slot => {
-    const pool = pools[pick(slotOdds(slot, pools))];
+    const pool = pools[pick(slotOdds(slot, pools, pack.fixed))];
     return pool[crypto.randomInt(pool.length)];
   });
 }
 
 // Chances d'une extension : par classe (au moins une par booster) et par carte précise
 export function packStats(pack, pools) {
-  const perSlot = pack.slots.map(s => slotOdds(s, pools));
+  const perSlot = pack.slots.map(s => slotOdds(s, pools, pack.fixed));
   const classChance = {};
   const cardChance = {};
   for (const k of Object.keys(pools)) {

@@ -81,10 +81,10 @@ for (const set of catalog.sets) {
   for (const c of set.cards) c.odds = cardChance[c.cls] || 0;
   // Revente : une rareté garantie dans chaque booster (Pikachu des 30 ans, rares de Célébrations…) se revend
   // comme une commune, sinon ouvrir puis revendre rapporterait plus que le prix du booster.
-  const guaranteed = new Set(set.pack.slots.map(sl => Object.entries(slotOdds(sl, pools))).filter(o => o.length === 1).map(o => o[0][0]));
+  const guaranteed = new Set(set.pack.slots.map(sl => Object.entries(slotOdds(sl, pools, set.pack.fixed))).filter(o => o.length === 1).map(o => o[0][0]));
   set.sell = Object.fromEntries(Object.keys(pools).map(k => [k, guaranteed.has(k) ? Math.min(SELL_VALUE[k], SELL_VALUE.C) : SELL_VALUE[k]]));
   for (const c of set.cards) c.sell = set.sell[c.cls] ?? SELL_VALUE[c.cls];
-  set.resale = set.pack.slots.reduce((n, sl) => n + Object.entries(slotOdds(sl, pools)).reduce((m, [k, p]) => m + p * set.sell[k], 0), 0);
+  set.resale = set.pack.slots.reduce((n, sl) => n + Object.entries(slotOdds(sl, pools, set.pack.fixed)).reduce((m, [k, p]) => m + p * set.sell[k], 0), 0);
   if (set.resale > set.pack.price * MAX_RESALE) console.warn(`⚠️  ${set.name} : la revente d'un booster rapporte ${Math.round(set.resale)} pour un prix de ${set.pack.price}`);
   set.rates = Object.entries(classChance)
     .sort(([a], [b]) => Object.keys(CLASS_LABEL).indexOf(a) - Object.keys(CLASS_LABEL).indexOf(b))
@@ -343,6 +343,7 @@ const q = {
                             (SELECT COALESCE(SUM(count), 0) FROM opens o WHERE o.user_id = u.id) AS packs_opened,
                             (SELECT MAX(created_at) FROM opens o WHERE o.user_id = u.id) AS last_open
                           FROM users u ORDER BY u.id`),
+  setBadge: db.prepare('UPDATE users SET badge = ?, badge_note = ? WHERE id = ?'),
   insertAdminLog: db.prepare('INSERT INTO admin_log (admin_id, user_id, pokepieces, free_packs, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
   adminLog: db.prepare(`SELECT l.*, a.name AS admin_name, u.name AS user_name FROM admin_log l
                         JOIN users a ON a.id = l.admin_id JOIN users u ON u.id = l.user_id ORDER BY l.id DESC LIMIT 50`),
@@ -1308,7 +1309,21 @@ const routes = {
       id: u.id, name: u.name, avatar: u.avatar, discordId: u.discord_id, isAdmin: ADMINS.has(u.discord_id),
       pokepieces: u.pokepieces, ...freePacksOf(u), distinctCards: u.distinct_cards, totalCards: u.total_cards,
       packsOpened: u.packs_opened, lastOpen: u.last_open, createdAt: u.created_at,
+      badge: u.badge || '', badgeNote: u.badge_note || '',
     })));
+  },
+
+  // Étiquette de modération affichée sur le profil (TRICHEUR…). Vide = retirée.
+  'POST /api/admin/badge': async (req, res) => {
+    const admin = requireAdmin(req);
+    const body = await readJson(req);
+    const target = q.userById.get(Number(body.userId));
+    if (!target) throw new HttpError(404, 'Joueur introuvable');
+    const badge = String(body.badge || '').trim().slice(0, 20);
+    const note = badge ? String(body.note || '').trim().slice(0, 200) : '';
+    q.setBadge.run(badge, note, target.id);
+    q.insertAdminLog.run(admin.id, target.id, 0, 0, badge ? `étiquette : ${badge}` : 'étiquette retirée', Date.now());
+    send(res, 200, { badge, badgeNote: note });
   },
 
   // Don (ou retrait) de Poképièces et de boosters gratuits à un joueur
