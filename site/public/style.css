@@ -176,7 +176,7 @@ h2 { font-size: 18px; margin: 28px 0 12px; }
 .set-title small { color: var(--muted); font-weight: 600; white-space: nowrap; }
 .progress { height: 6px; border-radius: 6px; background: #ffffff12; overflow: hidden; }
 .progress i { display: block; height: 100%; background: var(--holo); border-radius: 6px; }
-.buy { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.buy { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; }
 .buy .btn { flex-direction: column; gap: 2px; padding: 10px; }
 .buy .btn small { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; opacity: .85; }
 .buy .coin { width: 15px; height: 15px; font-size: 8px; }
@@ -441,3 +441,28 @@ h2 { font-size: 18px; margin: 28px 0 12px; }
 .free-ico { font-size: 28px; }
 .free-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; background: #ffffff10; }
 .free-bar i { display: block; height: 100%; background: linear-gradient(90deg, #ffd25e, #ff8fd0); transition: width .4s; }
+
+/* ---------- Ouverture x10 ---------- */
+.btn-x10 { min-width: 62px; font-weight: 900; }
+.btn-x10 small { font-weight: 700; }
+.pack.multi { box-shadow: 8px 8px 0 -2px #2a2f63, 16px 16px 0 -4px #1d2148, 0 30px 80px #000; }
+.recap.multi-recap {
+  display: block; width: min(94vw, 760px); max-height: calc(100vh - 170px); overflow-y: auto; padding: 4px 4px 10px;
+  -webkit-overflow-scrolling: touch;
+}
+.recap.multi-recap > div, .recap.multi-recap > details { width: auto; max-width: none; cursor: default; }
+.multi-head { text-align: center; margin-bottom: 10px; }
+.multi-head b { display: block; font-size: 20px; }
+.multi-head > span { color: var(--muted); font-size: 13px; }
+.multi-counts { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 10px; }
+.multi-title { margin: 14px 0 8px; font-size: 16px; text-align: center; }
+.multi-best { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; }
+.multi-best > div, .multi-row > div { cursor: zoom-in; }
+.multi-best .card { animation: dealIn .4s both; }
+.multi-all { margin-top: 16px; background: #ffffff08; border: 1px solid #ffffff12; border-radius: 14px; padding: 10px 12px; }
+.multi-all summary { cursor: pointer; font-weight: 800; }
+.multi-pack { margin-top: 12px; }
+.multi-pack small { color: var(--muted); }
+.multi-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 4px; }
+@media (min-width: 700px) { .multi-row { grid-template-columns: repeat(10, 1fr); } }
+.multi-row .card .new-badge { display: none; }

@@ -520,30 +520,41 @@ const routes = {
     const set = SET.get(body.setId);
     if (!set) throw new HttpError(400, 'Extension inconnue');
 
+    // count = 1 ou 10. Avec free, on utilise d'abord les boosters gratuits, le reste est payé en Poképièces.
+    const count = body.count === 10 ? 10 : 1;
     const result = tx(() => {
-      if (body.free) {
-        // Booster gratuit : on consomme un booster du stock (relu dans la transaction)
-        const fp = freePacksOf(q.userById.get(u.id));
-        if (fp.freePacks < 1) throw new HttpError(400, 'Plus de booster gratuit, le prochain arrive bientôt');
-        const wasFull = fp.freePacks >= FREE_PACK_MAX;
-        q.setFreePacks.run(fp.freePacks - 1, wasFull ? Date.now() : fp.freeAt, u.id);
-      } else {
-        changeCoins(u.id, -set.pack.price, `booster:${set.id}`, 'pp');
+      const fp = freePacksOf(q.userById.get(u.id)); // relu dans la transaction
+      const freeUsed = body.free ? Math.min(fp.freePacks, count) : 0;
+      if (body.free && count === 1 && freeUsed < 1) throw new HttpError(400, 'Plus de booster gratuit, le prochain arrive bientôt');
+      const paid = count - freeUsed;
+      if (freeUsed > 0) {
+        const wasFull = fp.freePacks >= FREE_PACK_MAX; // le minuteur repart dès qu'on passe sous le maximum
+        q.setFreePacks.run(fp.freePacks - freeUsed, wasFull ? Date.now() : fp.freeAt, u.id);
+      }
+      if (paid > 0) {
+        const p = q.userById.get(u.id).pokepieces;
+        if (p < paid * set.pack.price) {
+          throw new HttpError(400, `Pas assez de Poképièces : ${paid} booster${paid > 1 ? 's' : ''} à payer = ${paid * set.pack.price} Poképièces`);
+        }
+        changeCoins(u.id, -paid * set.pack.price, `booster:${set.id}${paid > 1 ? ` x${paid}` : ''}`, 'pp');
       }
       const before = new Set(q.ownedAll.all(u.id).map(r => r.card_id));
-      const cards = drawPack(set.pack, POOLS.get(set.id)); // dans l'ordre : le hit sort en dernier
-      const out = [];
-      for (const c of cards) {
-        q.addCard.run(u.id, c.id);
-        if (c.tier === 'X') q.insertPull.run(u.id, c.id, Date.now());
-        out.push(cardOut(c, { isNew: !before.has(c.id) }));
-        before.add(c.id);
+      const packs = [];
+      for (let i = 0; i < count; i++) {
+        const out = [];
+        for (const c of drawPack(set.pack, POOLS.get(set.id))) { // dans l'ordre : le hit sort en dernier
+          q.addCard.run(u.id, c.id);
+          if (c.tier === 'X') q.insertPull.run(u.id, c.id, Date.now());
+          out.push(cardOut(c, { isNew: !before.has(c.id) }));
+          before.add(c.id);
+        }
+        packs.push(out);
       }
       const after = q.userById.get(u.id);
-      return { cards: out, pokepieces: after.pokepieces, ...freePacksOf(after) };
+      return { packs, cards: packs[0], freeUsed, paid, pokepieces: after.pokepieces, ...freePacksOf(after) };
     });
     notify(u.id);
-    announce(u, result.cards);
+    announce(u, result.packs.flat());
     send(res, 200, result);
   },
 

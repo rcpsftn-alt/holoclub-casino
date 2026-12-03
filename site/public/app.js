@@ -207,6 +207,14 @@ function buyButton(s) {
     Ouvrir un booster<small>${coinIcon('pokepieces')}${fmt(s.pack.price)}</small></button>`;
 }
 
+// Bouton x10 : utilise d'abord les boosters gratuits, le reste est payé
+function buy10Button(s) {
+  const free = Math.min(state.me.freePacks || 0, 10);
+  const toPay = (10 - free) * s.pack.price;
+  return `<button class="btn btn-x10 ${toPay === 0 ? 'btn-gold' : ''}" data-action="open10" data-set="${esc(s.id)}" data-price="${toPay}"
+    title="Ouvrir 10 boosters${free ? ` (dont ${free} gratuit${free > 1 ? 's' : ''})` : ''}">x10<small>${toPay === 0 ? '🎁' : `${coinIcon('pokepieces')}${fmt(toPay)}`}</small></button>`;
+}
+
 // ---------- Boosters gratuits (1 toutes les 10 min, 20 max) ----------
 let freeDeadline = 0; // instant où le prochain booster gratuit arrive (horloge du navigateur)
 function syncFree(d) {
@@ -216,7 +224,7 @@ function syncFree(d) {
   state.me.freeMax = d.freeMax || state.me.freeMax || 20;
   freeDeadline = d.nextFreeIn == null ? 0 : Date.now() + d.nextFreeIn;
   renderFree();
-  if ((before > 0) !== (d.freePacks > 0)) renderSets();
+  if (before !== d.freePacks) renderSets();
 }
 function renderFree() {
   const el = $('#free');
@@ -238,8 +246,7 @@ setInterval(() => {
     const was = state.me.freePacks;
     state.me.freePacks = Math.min((state.me.freeMax || 20), was + 1);
     freeDeadline = state.me.freePacks >= (state.me.freeMax || 20) ? 0 : freeDeadline + 10 * 60 * 1000;
-    if (was === 0) renderSets();
-    else document.querySelectorAll('[data-free="1"] small').forEach(e => { e.textContent = `🎁 ${state.me.freePacks} restant${state.me.freePacks > 1 ? 's' : ''}`; });
+    if (state.me.freePacks !== was && !document.querySelector('#shop-search:focus')) renderSets();
   }
   renderFree();
 }, 1000);
@@ -278,6 +285,7 @@ function renderSets() {
         <div class="set-meta">${esc(s.pack.label)}${s.releaseDate ? ` · ${esc(s.releaseDate.slice(0, 4))}` : ''}</div>
         <div class="buy">
           ${buyButton(s)}
+          ${buy10Button(s)}
           <button class="btn btn-rates" data-action="rates" data-set="${esc(s.id)}" title="Taux de cette extension">%</button>
         </div>
       </div>
@@ -350,7 +358,7 @@ function refreshConvert() {
 }
 
 function refreshBuyButtons() {
-  document.querySelectorAll('[data-action="open"]:not([data-free])').forEach(b => { b.disabled = Number(b.dataset.price) > state.me.pokepieces; });
+  document.querySelectorAll('[data-action="open"]:not([data-free]), [data-action="open10"]').forEach(b => { b.disabled = Number(b.dataset.price) > state.me.pokepieces; });
 }
 
 // ---------- Classeur ----------
@@ -405,30 +413,32 @@ async function viewBoard() {
 const ov = $('#opening');
 let opening = null;
 
-async function openPack(setId, free = false) {
+async function openPack(setId, free = false, count = 1) {
   const set = state.sets.find(s => s.id === setId);
   const pack = set.pack;
   let result;
-  try { result = await api('/api/open', { setId, free }); }
+  try { result = await api('/api/open', { setId, free, count }); }
   catch (e) { return toast(e.message, true); }
   setBalance('pokepieces', result.pokepieces);
   syncFree(result);
-  opening = { set, pack, cards: result.cards, i: 0, revealed: false, setId };
+  const multi = count > 1;
+  opening = { set, pack, packs: result.packs, cards: multi ? result.packs.flat() : result.cards, i: 0, revealed: false, setId, multi,
+              freeUsed: result.freeUsed, paid: result.paid };
 
   ov.hidden = false;
   ov.className = 'opening';
   document.body.style.overflow = 'hidden';
   $('.opening-stage', ov).innerHTML = `
-    <div class="pack" data-action="tear">
+    <div class="pack ${multi ? 'multi' : ''}" data-action="tear">
       <div class="pack-top"></div>
       <div class="pack-body">
-        <div class="pack-kind">Booster · ${pack.size} cartes</div>
+        <div class="pack-kind">${multi ? `10 boosters · ${pack.size * 10} cartes` : `Booster · ${pack.size} cartes`}</div>
         ${set.logo ? `<img class="pack-logo" src="${esc(set.logo)}" alt="${esc(set.name)}">` : `<div class="pack-name">${esc(set.name)}</div>`}
         <div class="pack-ball"></div>
       </div>
     </div>`;
   ov.querySelector('.recap')?.remove();
-  $('.opening-hint', ov).textContent = 'Touche le booster pour l\'ouvrir';
+  $('.opening-hint', ov).textContent = multi ? 'Touche pour ouvrir les 10 boosters' : 'Touche le booster pour l\'ouvrir';
   $('.opening-actions', ov).innerHTML = '';
 }
 
@@ -441,6 +451,7 @@ function tear() {
   setTimeout(() => { pack.classList.remove('shake'); pack.classList.add('torn'); }, 450);
   setTimeout(() => {
     pack.remove();
+    if (opening.multi) return showMulti();
     $('.opening-actions', ov).innerHTML = '<button class="btn" data-action="reveal-all">Tout révéler</button>';
     dealCard();
   }, 1250);
@@ -488,11 +499,56 @@ function showRecap() {
   $('.opening-stage', ov).after(recap);
   const news = opening.cards.filter(c => c.isNew).length;
   $('.opening-hint', ov).textContent = news ? `${news} nouvelle${news > 1 ? 's' : ''} carte${news > 1 ? 's' : ''} dans ton classeur` : 'Que des doubles cette fois';
-  const freeLeft = state.me.freePacks > 0;
-  const can = freeLeft || state.me.pokepieces >= opening.pack.price;
+  renderAgain();
+}
+
+// ---------- Récap d'une ouverture x10 ----------
+const CLASS_RANK = ['RGB', 'HR', 'SIR', 'SH', 'IR', 'UR', 'PIKA', 'H1', 'RH', 'R', 'U', 'C'];
+const rankOf = c => { const i = CLASS_RANK.indexOf(c.cls); return i < 0 ? 99 : i; };
+
+function showMulti() {
+  const all = opening.cards;
+  ov.classList.remove('rare', 'ultra');
+  ov.classList.add('recap-mode');
+  if (all.some(c => c.tier === 'X')) { ov.classList.add('rare'); setTimeout(confetti, 300); }
+  ov.querySelector('.recap')?.remove();
+  // Meilleures cartes : holo et mieux, de la plus rare à la moins rare, regroupées si en double
+  const best = new Map();
+  for (const c of all.filter(c => c.tier === 'X' || c.tier === 'H').sort((a, b) => rankOf(a) - rankOf(b))) {
+    const e = best.get(c.id);
+    if (e) e.n++; else best.set(c.id, { c, n: 1 });
+  }
+  const news = new Set(all.filter(c => c.isNew).map(c => c.id)).size;
+  const counts = CLASS_RANK.map(k => [k, all.filter(c => c.cls === k).length]).filter(([, n]) => n);
+  const recap = document.createElement('div');
+  recap.className = 'recap multi-recap';
+  recap.innerHTML = `
+    <div class="multi-head">
+      <b>${opening.packs.length} boosters · ${all.length} cartes</b>
+      <span>${news} nouvelle${news > 1 ? 's' : ''} carte${news > 1 ? 's' : ''} dans ton classeur${opening.freeUsed ? ` · 🎁 ${opening.freeUsed} gratuit${opening.freeUsed > 1 ? 's' : ''}` : ''}</span>
+      <div class="multi-counts">${counts.map(([k, n]) => `<span class="cls cls-${k}">${n} ${esc(all.find(c => c.cls === k).classLabel || k)}</span>`).join('')}</div>
+    </div>
+    <h3 class="multi-title">✨ Meilleures cartes</h3>
+    <div class="multi-best">${[...best.values()].map(({ c, n }) => `
+      <div data-action="zoom-card" data-id="${esc(c.id)}">${cardHTML(c, { isNew: c.isNew, qty: n })}</div>`).join('') || '<p class="empty">Pas de holo cette fois…</p>'}</div>
+    <details class="multi-all"><summary>Voir les ${all.length} cartes, booster par booster</summary>
+      ${opening.packs.map((p, i) => `<div class="multi-pack"><small>Booster ${i + 1}</small><div class="multi-row">${p.map(c =>
+        `<div data-action="zoom-card" data-id="${esc(c.id)}">${cardHTML(c, { isNew: c.isNew })}</div>`).join('')}</div></div>`).join('')}
+    </details>`;
+  $('.opening-stage', ov).after(recap);
+  $('.opening-hint', ov).textContent = '';
+  renderAgain();
+}
+
+// Boutons sous le récap : rouvrir (x1 ou x10) en utilisant d'abord les boosters gratuits
+function renderAgain() {
+  const price = opening.pack.price, free = state.me.freePacks || 0;
+  const n = opening.multi ? 10 : 1;
+  const toPay = Math.max(0, n - free) * price;
+  const can = toPay <= state.me.pokepieces;
+  const label = toPay === 0 ? `🎁 gratuit${n > 1 ? 's' : ''}` : `${coinIcon('pokepieces', true)}${fmt(toPay)}${free ? ` + 🎁 ${Math.min(free, n)}` : ''}`;
   $('.opening-actions', ov).innerHTML = `
-    <button class="btn ${freeLeft ? 'btn-gold' : 'btn-holo'}" data-action="again" ${can ? '' : 'disabled'}>
-      ${freeLeft ? `Rouvrir gratuit · 🎁 ${state.me.freePacks}` : `Rouvrir · ${coinIcon('pokepieces', true)}${fmt(opening.pack.price)}`}</button>
+    <button class="btn ${toPay === 0 ? 'btn-gold' : 'btn-holo'}" data-action="again" ${can ? '' : 'disabled'}>Rouvrir${n > 1 ? ' x10' : ''} · ${label}</button>
     <button class="btn" data-action="close-opening">Fermer</button>`;
 }
 
@@ -565,7 +621,8 @@ document.addEventListener('click', async e => {
   if (a === 'flip') return flip();
   if (a === 'reveal-all') return showRecap();
   if (a === 'close-opening') return closeOpening();
-  if (a === 'again') { const { setId } = opening; ov.classList.remove('recap-mode'); return openPack(setId, state.me.freePacks > 0); }
+  if (a === 'again') { const { setId, multi } = opening; ov.classList.remove('recap-mode'); return openPack(setId, state.me.freePacks > 0, multi ? 10 : 1); }
+  if (a === 'open10') return openPack(el.dataset.set, true, 10);
   if (a === 'serie') { state.shopSerie = el.dataset.serie; renderSeries(); return renderSets(); }
   if (a === 'rates') return showRates(el.dataset.set);
   if (a === 'close-zoom') { zoom.hidden = true; return; }
