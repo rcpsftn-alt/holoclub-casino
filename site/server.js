@@ -13,7 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   START_COINS, DAILY_COINS, START_POKE, DAILY_POKE, DAILY_COOLDOWN_MS, CONVERT_RATE, CONVERT_MIN,
   FREE_PACK_EVERY_MS, FREE_PACK_MAX, FREE_PACK_START,
-  SELL_VALUE, TIER_LABEL, CLASS_LABEL, CLASS_TIER, classFromRarity, packFor, drawPack, packStats, slotOdds,
+  SELL_VALUE, TIER_LABEL, CLASS_LABEL, CLASS_TIER, classFromRarity, packFor, drawPack, packStats, slotOdds, MYSTERY,
 } from './economy.js';
 import {
   PITY_MAX, PITY_CLASSES, PITY_RESET, GOLD_LAST_SLOT, GOLD_FALLBACK, STREAK_REWARDS,
@@ -82,6 +82,21 @@ for (const set of catalog.sets) {
     .map(([cls, chance]) => ({ cls, label: CLASS_LABEL[cls], chance, count: pools[cls].length }));
 }
 console.log(`Catalogue : ${SET.size} extensions, ${CARD.size} cartes`);
+
+// Booster Mystère : une extension virtuelle dont les pools réunissent toutes les extensions
+const MYSTERY_SET = (() => {
+  const cards = [...CARD.values()].filter(c => !c.noImage && !MYSTERY.exclude.includes(c.cls));
+  const pools = {};
+  for (const c of cards) (pools[c.cls] ||= []).push(c);
+  const set = { id: MYSTERY.id, name: MYSTERY.name, cards, logo: null };
+  set.pack = packFor(set);
+  POOLS.set(set.id, pools);
+  const { classChance } = packStats(set.pack, pools);
+  set.rates = Object.entries(classChance)
+    .sort(([a], [b]) => Object.keys(CLASS_LABEL).indexOf(a) - Object.keys(CLASS_LABEL).indexOf(b))
+    .map(([cls, chance]) => ({ cls, label: CLASS_LABEL[cls], chance, count: pools[cls].length }));
+  return set;
+})();
 
 // Booster du jour : pour chaque Pokémon de la liste, toutes ses cartes (toutes extensions confondues)
 const fold = t => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -187,6 +202,12 @@ db.exec(`
     created_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, card_id)
   );
+  CREATE TABLE IF NOT EXISTS locks (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    card_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, card_id)
+  );
   CREATE TABLE IF NOT EXISTS admin_log (
     id INTEGER PRIMARY KEY,
     admin_id INTEGER NOT NULL REFERENCES users(id),
@@ -249,6 +270,10 @@ const q = {
   feed: db.prepare(`SELECT p.card_id, p.created_at, u.name, u.id AS uid FROM pulls p JOIN users u ON u.id = p.user_id
                     ORDER BY p.id DESC LIMIT 20`),
   topCoins: db.prepare('SELECT id, name, avatar, discord_id, coins FROM users ORDER BY coins DESC LIMIT 10'),
+  lockAdd: db.prepare('INSERT OR IGNORE INTO locks (user_id, card_id, created_at) VALUES (?, ?, ?)'),
+  lockDel: db.prepare('DELETE FROM locks WHERE user_id = ? AND card_id = ?'),
+  locksOf: db.prepare('SELECT card_id FROM locks WHERE user_id = ?'),
+  lockOne: db.prepare('SELECT 1 AS x FROM locks WHERE user_id = ? AND card_id = ?'),
   ownedOne: db.prepare('SELECT qty FROM owned WHERE user_id = ? AND card_id = ?'),
   removeOwned: db.prepare('DELETE FROM owned WHERE user_id = ? AND card_id = ?'),
   showcaseOf: db.prepare('SELECT slot, card_id FROM showcase WHERE user_id = ? ORDER BY slot'),
@@ -699,6 +724,7 @@ function showcaseOf(userId) {
 
 // Retire n exemplaires d'une carte (la ligne disparaît à 0). Refuse si la quantité manque.
 function takeCard(userId, cardId, n) {
+  if (q.lockOne.get(userId, cardId)) throw new HttpError(409, `${CARD.get(cardId)?.name || 'Une carte'} est verrouillée 🔒 : l'échange ne peut pas se faire`);
   const have = q.ownedOne.get(userId, cardId)?.qty || 0;
   if (have < n) throw new HttpError(409, 'Une des cartes de l\'échange n\'est plus disponible');
   if (have === n) { q.removeOwned.run(userId, cardId); q.showcaseDel.run(userId, cardId); }
@@ -868,6 +894,10 @@ const routes = {
     send(res, 200, {
       convert: { rate: CONVERT_RATE, min: CONVERT_MIN },
       dailyPoke: DAILY_POKE,
+      mystery: {
+        id: MYSTERY_SET.id, name: MYSTERY_SET.name, total: MYSTERY_SET.cards.length, sets: catalog.sets.length,
+        pack: { label: MYSTERY_SET.pack.label, price: MYSTERY_SET.pack.price, size: MYSTERY_SET.pack.size }, rates: MYSTERY_SET.rates,
+      },
       sets: catalog.sets.map(s => ({
         id: s.id, name: s.name, logo: s.logo, serie: s.serie, serieName: s.serieName, releaseDate: s.releaseDate,
         total: s.cards.length, owned: s.cards.filter(c => owned.has(c.id)).length,
@@ -881,7 +911,7 @@ const routes = {
     const u = requireUser(req);
     const body = await readJson(req);
     if (body.theme) return openTheme(u, res);
-    const set = SET.get(body.setId);
+    const set = body.setId === MYSTERY_SET.id ? MYSTERY_SET : SET.get(body.setId);
     if (!set) throw new HttpError(400, 'Extension inconnue');
     if (body.gold) return openGold(u, set, res);
 
@@ -1015,33 +1045,53 @@ const routes = {
     if (url.searchParams.get('set') === 'all') {
       // Toutes les extensions : format compact (une ligne par carte), le navigateur reconstruit les cartes
       const qty = new Map(q.ownedAll.all(u.id).map(r => [r.card_id, r.qty]));
+      const locked = new Set(q.locksOf.all(u.id).map(r => r.card_id));
       return send(res, 200, {
         all: true,
         classes: { label: CLASS_LABEL, sell: SELL_VALUE },
         sets: catalog.sets.map(s => ({ id: s.id, name: s.name, rates: Object.fromEntries(s.rates.map(r => [r.cls, r.chance])) })),
-        fields: ['id', 'name', 'image', 'number', 'tier', 'rarity', 'set', 'cls', 'odds', 'qty', 'lang'],
+        fields: ['id', 'name', 'image', 'number', 'tier', 'rarity', 'set', 'cls', 'odds', 'qty', 'lang', 'locked'],
         cards: catalog.sets.flatMap((s, si) => s.cards.map(c =>
-          [c.id, c.name, c.image, c.number, c.tier, c.rarity, si, c.cls, +c.odds.toPrecision(4), qty.get(c.id) || 0, c.lang || 0])),
+          [c.id, c.name, c.image, c.number, c.tier, c.rarity, si, c.cls, +c.odds.toPrecision(4), qty.get(c.id) || 0, c.lang || 0, locked.has(c.id) ? 1 : 0])),
       });
     }
     const set = SET.get(url.searchParams.get('set'));
     if (!set) throw new HttpError(400, 'Extension inconnue');
     const qty = new Map(q.ownedAll.all(u.id).map(r => [r.card_id, r.qty]));
+    const locked = new Set(q.locksOf.all(u.id).map(r => r.card_id));
     send(res, 200, {
       set: { id: set.id, name: set.name, logo: set.logo },
-      cards: set.cards.map(c => cardOut(c, { qty: qty.get(c.id) || 0, sell: SELL_VALUE[c.cls] })),
+      cards: set.cards.map(c => cardOut(c, { qty: qty.get(c.id) || 0, sell: SELL_VALUE[c.cls], locked: locked.has(c.id) })),
     });
   },
 
-  // Revend tous les doubles (on garde toujours 1 exemplaire)
+  // Cadenas : une carte verrouillée n'est ni revendue avec les doubles, ni échangeable
+  'GET /api/locks': (req, res) => {
+    const u = requireUser(req);
+    send(res, 200, q.locksOf.all(u.id).map(r => r.card_id));
+  },
+
+  'POST /api/locks': async (req, res) => {
+    const u = requireUser(req);
+    const { cardId, on } = await readJson(req);
+    if (!CARD.has(cardId)) throw new HttpError(400, 'Carte inconnue');
+    if (on) {
+      if (!(q.ownedOne.get(u.id, cardId)?.qty > 0)) throw new HttpError(400, 'Tu ne possèdes pas cette carte');
+      q.lockAdd.run(u.id, cardId, Date.now());
+    } else q.lockDel.run(u.id, cardId);
+    send(res, 200, { locks: q.locksOf.all(u.id).map(r => r.card_id) });
+  },
+
+  // Revend tous les doubles (on garde toujours 1 exemplaire, et les cartes verrouillées ne bougent pas)
   'POST /api/sell-doubles': async (req, res) => {
     const u = requireUser(req);
     const body = await readJson(req);
     const result = tx(() => {
       let sold = 0, gained = 0;
+      const locked = new Set(q.locksOf.all(u.id).map(r => r.card_id));
       for (const row of q.ownedDoubles.all(u.id)) {
         const c = CARD.get(row.card_id);
-        if (!c || (body.setId && c.setId !== body.setId)) continue;
+        if (!c || locked.has(c.id) || (body.setId && c.setId !== body.setId)) continue;
         const extra = row.qty - 1;
         sold += extra;
         gained += extra * SELL_VALUE[c.cls];
@@ -1162,6 +1212,8 @@ const routes = {
     if (!give.length && !want.length && !givePP && !wantPP) throw new HttpError(400, 'L\'échange est vide');
     for (const [id, n] of give) if ((q.ownedOne.get(u.id, id)?.qty || 0) < n) throw new HttpError(400, `Tu n'as pas assez d'exemplaires de ${CARD.get(id).name}`);
     for (const [id, n] of want) if ((q.ownedOne.get(to.id, id)?.qty || 0) < n) throw new HttpError(400, `${to.name} n'a pas assez d'exemplaires de ${CARD.get(id).name}`);
+    for (const [id] of give) if (q.lockOne.get(u.id, id)) throw new HttpError(400, `Tu as verrouillé ${CARD.get(id).name} 🔒 : retire le cadenas pour l'échanger`);
+    for (const [id] of want) if (q.lockOne.get(to.id, id)) throw new HttpError(400, `${to.name} a verrouillé ${CARD.get(id).name} 🔒`);
     if (givePP > u.pokepieces) throw new HttpError(400, 'Tu n\'as pas assez de Poképièces');
     const now = Date.now();
     const r = q.insertTrade.run(u.id, to.id, JSON.stringify(give), JSON.stringify(want), givePP, wantPP,
@@ -1250,7 +1302,7 @@ const routes = {
         .sort((a, b) => RANK.indexOf(a.cls) - RANK.indexOf(b.cls))
         .map(c => ({ id: c.id, name: c.name, image: c.image, tier: c.tier, cls: c.cls, rarity: c.rarity, classLabel: CLASS_LABEL[c.cls] }));
       return {
-        id: o.id, userId: o.user_id, name: o.name, avatar: o.avatar, setId: o.set_id, setName: SET.get(o.set_id)?.name || o.set_id,
+        id: o.id, userId: o.user_id, name: o.name, avatar: o.avatar, setId: o.set_id, setName: (o.set_id === MYSTERY_SET.id ? MYSTERY_SET : SET.get(o.set_id))?.name || o.set_id,
         count: o.count, freeUsed: o.free_used, paidPP: o.paid_pp, nbCards: ids ? ids.length : null, hits, at: o.created_at,
       };
     }));

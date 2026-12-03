@@ -685,3 +685,26 @@ a.avatar-btn { display: inline-flex; }
   .logo span { display: none; }
 }
 @media (min-width: 800px) and (max-width: 920px) { .balances .coins.cc { display: none; } }
+
+/* ---------- Booster Mystère ---------- */
+.mystery-box {
+  display: flex; align-items: center; gap: 16px; padding: 14px 16px; margin-bottom: 8px; border-radius: var(--radius);
+  background: linear-gradient(120deg, #142a4a, #3a1f5c 60%, #4a1240); border: 1px solid #8fa8ff66;
+}
+.mystery-ico { flex: none; width: 54px; height: 54px; display: grid; place-items: center; font-size: 30px; border-radius: 14px;
+  background: var(--holo); box-shadow: 0 6px 18px #0008; }
+.mystery-text { flex: 1; min-width: 0; }
+.mystery-text small { display: block; font-size: 11px; letter-spacing: .12em; color: #9fb4ff; font-weight: 800; }
+.mystery-text b { display: block; font-size: 20px; }
+.mystery-text span { color: var(--muted); font-size: 13px; }
+.mystery-box .buy { flex: none; min-width: 300px; }
+@media (max-width: 720px) { .mystery-box { flex-wrap: wrap; } .mystery-box .buy { min-width: 0; width: 100%; } }
+
+/* ---------- Cadenas et outils du classeur ---------- */
+.lock-badge {
+  position: absolute; left: 6px; top: 6px; z-index: 2; padding: 1px 5px; border-radius: 999px; font-size: 12px;
+  background: #000b; border: 1px solid #ffd25e88;
+}
+.binder-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: -4px 0 14px; }
+.cls-pick { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.cls-pick select { padding: 8px 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg2); color: var(--text); font: inherit; font-size: 14px; }

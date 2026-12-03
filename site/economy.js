@@ -111,10 +111,21 @@ const SPECIAL = {
   cel25: { label: '4 cartes · 1 holo garantie', price: SMALL_PACK_PRICE, slots: [R, R, R, { RH: 55, H1: 35, UR: 7, HR: 3 }] },
 };
 
+// Booster Mystère : chaque carte vient d'une extension au hasard (toutes époques confondues),
+// structure d'un booster moderne, même prix qu'un booster normal. Ni Pikachu 30 ans ni Mew RGB (propres à la série 30 ans).
+export const MYSTERY = {
+  id: 'mystery', name: 'Booster Mystère', exclude: ['PIKA', 'RGB'],
+  label: '10 cartes de toutes les extensions · 1 rare',
+  slots: [...times(4, C), ...times(3, U), REVERSE,
+    { C: 50.5, U: 30, R: 9.8, IR: 7.7, SIR: 2 },
+    { R: 52, RH: 22, H1: 17, UR: 6, SH: 1, HR: 2 }],
+};
+
 // Sous-extensions sans booster à elles, mélangées dans le booster de leur extension mère
 export const SUBSETS = { sma: 'sm115' };
 
 export function packFor(set) {
+  if (set.id === MYSTERY.id) return { label: MYSTERY.label, price: PACK_PRICE, size: MYSTERY.slots.length, slots: MYSTERY.slots };
   const def = SPECIAL[set.id] || ERAS[SERIE_ERA[set.serie] || 'sv'];
   const hasShiny = set.cards.some(c => c.cls === 'SH');
   // Destinées Occultes, Destinées de Paldea… : un chromatique peut remplacer la reverse

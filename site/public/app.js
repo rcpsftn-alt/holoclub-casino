@@ -98,12 +98,12 @@ function listen() {
 }
 
 // ---------- Cartes ----------
-function cardHTML(c, { missing = false, qty = 0, isNew = false, low = false, dim = false } = {}) {
+function cardHTML(c, { missing = false, qty = 0, isNew = false, low = false, dim = false, locked = false } = {}) {
   if (missing && !c.image) return `<div class="card missing"><span class="num">${esc(c.number)}</span></div>`;
   const inner = c.image && !c.noImage
     ? `<img src="${esc(c.image)}/${low ? 'low' : 'high'}.webp" alt="${esc(c.name)}" loading="lazy" decoding="async" draggable="false" data-name="${esc(c.name)}" data-num="${esc(c.number)}" data-rarity="${esc(c.rarity)}">`
     : placeholder(c);
-  return `<div class="card tier-${c.tier}${dim || missing ? ' dim' : ''}">${inner}${qty > 1 ? `<span class="qty">×${qty}</span>` : ''}${isNew ? '<span class="new-badge">NEW</span>' : ''}</div>`;
+  return `<div class="card tier-${c.tier}${dim || missing ? ' dim' : ''}">${inner}${qty > 1 ? `<span class="qty">×${qty}</span>` : ''}${isNew ? '<span class="new-badge">NEW</span>' : ''}${locked ? '<span class="lock-badge" title="Verrouillée">🔒</span>' : ''}</div>`;
 }
 function placeholder(c) {
   return `<div class="ph"><b>${esc(c.name)}</b><div class="ph-ball"></div><small><span>${esc(c.rarity)}</span><span>#${esc(c.number)}</span></small></div>`;
@@ -192,16 +192,16 @@ function renderLogin() {
 async function viewShop() {
   const v = $('#view');
   v.innerHTML = `<h1>Boutique</h1><p class="sub">Choisis une extension et ouvre un booster avec tes Poképièces.</p>
-    <div id="theme"></div><div id="gold"></div><div id="free"></div><div id="daily"></div><div id="convert"></div>
+    <div id="theme"></div><div id="mystery"></div><div id="gold"></div><div id="free"></div><div id="daily"></div><div id="convert"></div>
     <div class="shop-tools">
       <input id="shop-search" type="search" placeholder="Chercher une extension…" value="${esc(state.shopSearch)}" aria-label="Chercher une extension">
       <div id="series" class="chips"></div>
     </div>
     <div id="sets" class="sets"></div>
     <h2>Dernières belles cartes</h2><div id="feed" class="feed"></div>`;
-  const [{ sets, convert, dailyPoke }, feed] = await Promise.all([api('/api/sets'), api('/api/feed')]);
+  const [{ sets, convert, dailyPoke, mystery }, feed] = await Promise.all([api('/api/sets'), api('/api/feed')]);
   state.feed = feed;
-  Object.assign(state, { sets, convert, dailyPoke });
+  Object.assign(state, { sets, convert, dailyPoke, mystery });
   state.shopSerie ||= sets[0]?.serie || 'all';
   renderFree();
   renderDaily();
@@ -210,6 +210,7 @@ async function viewShop() {
   renderGold();
   api('/api/theme').then(t => { state.theme = t; renderTheme(); }).catch(() => {});
   renderSets();
+  renderMystery();
   $('#shop-search').addEventListener('input', e => { state.shopSearch = e.target.value; renderSeries(); renderSets(); });
   $('#feed').innerHTML = feed.length
     ? feed.map((c, i) => `<button class="feed-item" data-action="zoom-feed" data-i="${i}">${cardHTML(c, { low: true })}<b>${esc(c.name)}</b>par <a href="#/profil/${c.byId}" class="plink">${esc(c.by)}</a></button>`).join('')
@@ -240,6 +241,25 @@ function renderTheme() {
   </div>`;
 }
 
+// ---------- Booster Mystère (toutes les extensions) ----------
+const setById = id => (id === state.mystery?.id ? state.mystery : state.sets.find(s => s.id === id));
+function renderMystery() {
+  const el = $('#mystery'), m = state.mystery;
+  if (!el || !m) return;
+  el.innerHTML = `<div class="mystery-box">
+    <div class="mystery-ico">❓</div>
+    <div class="mystery-text"><small>BOOSTER MYSTÈRE · TOUTES LES EXTENSIONS</small><b>Pas d'idée ? Laisse le hasard choisir</b>
+      <span>${m.pack.size} cartes piochées dans les ${m.sets} extensions (${fmt(m.total)} cartes), la rare en dernier</span></div>
+    <div class="buy">
+      ${buyButton(m)}
+      ${buy10Button(m)}
+      ${state.me.goldPacks > 0 ? `<button class="btn btn-gold btn-goldpack" data-action="open-gold" data-set="${esc(m.id)}" title="Ouvrir un booster doré">✨</button>` : ''}
+      <button class="btn btn-rates" data-action="rates" data-set="${esc(m.id)}" title="Taux du booster Mystère">%</button>
+    </div>
+  </div>`;
+  refreshBuyButtons();
+}
+
 // ---------- Boosters dorés ----------
 function renderGold() {
   const el = $('#gold');
@@ -266,7 +286,7 @@ function syncFree(d) {
   state.me.freeMax = d.freeMax || state.me.freeMax || 20;
   freeDeadline = d.nextFreeIn == null ? 0 : Date.now() + d.nextFreeIn;
   renderFree();
-  if (before !== d.freePacks) renderSets();
+  if (before !== d.freePacks) { renderSets(); renderMystery(); }
 }
 function renderFree() {
   const el = $('#free');
@@ -289,7 +309,7 @@ setInterval(() => {
     const was = state.me.freePacks;
     state.me.freePacks = Math.min((state.me.freeMax || 20), was + 1);
     freeDeadline = state.me.freePacks >= (state.me.freeMax || 20) ? 0 : freeDeadline + 10 * 60 * 1000;
-    if (state.me.freePacks !== was && !document.querySelector('#shop-search:focus')) renderSets();
+    if (state.me.freePacks !== was && !document.querySelector('#shop-search:focus')) { renderSets(); renderMystery(); }
   }
   renderFree();
 }, 1000);
@@ -340,7 +360,7 @@ function renderSets() {
 
 // Taux d'une extension (fenêtre)
 function showRates(setId) {
-  const s = state.sets.find(x => x.id === setId);
+  const s = setById(setId);
   if (!s) return;
   zoom.hidden = false;
   zoom.innerHTML = `<div class="rates-box">
@@ -490,7 +510,7 @@ function expandAll(d) {
     const set = d.sets[r[f.set]], cls = r[f.cls];
     return {
       id: r[f.id], name: r[f.name], image: r[f.image], number: r[f.number], tier: r[f.tier], rarity: r[f.rarity], cls,
-      odds: r[f.odds], qty: r[f.qty], lang: r[f.lang] || undefined, setId: set.id, setName: set.name,
+      odds: r[f.odds], qty: r[f.qty], lang: r[f.lang] || undefined, locked: !!r[f.locked], setId: set.id, setName: set.name,
       classLabel: d.classes.label[cls], classOdds: set.rates[cls] || 0, sell: d.classes.sell[cls],
     };
   });
@@ -506,18 +526,32 @@ function drawBinder() {
   if (!cards) return;
   const owned = cards.filter(c => c.qty > 0).length;
   const doubles = cards.reduce((s, c) => s + Math.max(0, c.qty - 1), 0);
-  const gain = cards.reduce((s, c) => s + Math.max(0, c.qty - 1) * c.sell, 0);
+  const sellable = cards.filter(c => !c.locked);
+  const gain = sellable.reduce((s, c) => s + Math.max(0, c.qty - 1) * c.sell, 0);
+  const nLocked = cards.filter(c => c.locked && c.qty > 0).length;
   const q = norm(state.binderSearch).trim();
-  const shown = cards.filter(c => ({ all: true, owned: c.qty > 0, missing: c.qty === 0, doubles: c.qty > 1 }[state.filter])
-    && (!q || norm(c.name).includes(q)));
+  const sort = state.binderSort || 'num', cls = state.binderCls || '';
+  const classes = CLASS_RANK.filter(k => cards.some(c => c.cls === k));
+  const shown = cards.filter(c => ({ all: true, owned: c.qty > 0, missing: c.qty === 0, doubles: c.qty > 1, locked: c.locked && c.qty > 0 }[state.filter])
+    && (!cls || c.cls === cls) && (!q || norm(c.name).includes(q)));
+  if (sort === 'rare') shown.sort((a, b) => (rankOf(a) - rankOf(b)) || (a.odds - b.odds));
+  else if (sort === 'az') shown.sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  const grouped = state.binderAll && sort === 'num'; // titres d'extension seulement dans l'ordre des numéros
   $('#binder').innerHTML = `
     <div class="binder-head">
       <div class="binder-stats"><b>${fmt(owned)}</b> / ${fmt(cards.length)} cartes · ${fmt(doubles)} double${doubles > 1 ? 's' : ''}</div>
-      ${state.collUser ? '' : `<button class="btn" data-action="sell" ${gain ? '' : 'disabled'}>Revendre les doubles ${coinIcon('pokepieces', true)}+${fmt(gain)}</button>`}
+      ${state.collUser ? '' : `<button class="btn" data-action="sell" ${gain ? '' : 'disabled'} title="Les cartes verrouillées 🔒 ne sont pas revendues">Revendre les doubles ${coinIcon('pokepieces', true)}+${fmt(gain)}</button>`}
     </div>
-    <div class="filters chips">${[['all', 'Toutes'], ['owned', 'Possédées'], ['missing', 'Manquantes'], ['doubles', 'Doubles']]
+    <div class="filters chips">${[['all', 'Toutes'], ['owned', 'Possédées'], ['missing', 'Manquantes'], ['doubles', 'Doubles'], ...(nLocked ? [['locked', `🔒 Verrouillées ${nLocked}`]] : [])]
       .map(([k, l]) => `<button class="chip ${state.filter === k ? 'active' : ''}" data-action="filter" data-filter="${k}">${l}</button>`).join('')}</div>
-    ${q ? `<p class="small binder-count">${fmt(shown.length)} carte${shown.length > 1 ? 's' : ''} trouvée${shown.length > 1 ? 's' : ''}</p>` : ''}
+    <div class="binder-tools">
+      <div class="seg"><span>Trier</span>${[['num', 'Numéro'], ['rare', 'Rareté'], ['az', 'A → Z']]
+        .map(([k, l]) => `<button class="${sort === k ? 'on' : ''}" data-action="binder-sort" data-k="${k}">${l}</button>`).join('')}</div>
+      <label class="cls-pick">Rareté <select id="binder-cls">
+        <option value="">Toutes</option>${classes.map(k => `<option value="${k}" ${cls === k ? 'selected' : ''}>${esc(CLS_NAME[k] || k)}</option>`).join('')}
+      </select></label>
+    </div>
+    ${q || cls || state.filter !== 'all' ? `<p class="small binder-count">${fmt(shown.length)} carte${shown.length > 1 ? 's' : ''} trouvée${shown.length > 1 ? 's' : ''}</p>` : ''}
     <div class="grid" id="binder-grid"></div>
     <div id="binder-more"></div>`;
   // Affichage progressif : 120 cartes à la fois, la suite arrive quand on descend
@@ -528,11 +562,12 @@ function drawBinder() {
     const html = [];
     for (const end = Math.min(i + CHUNK, shown.length); i < end; i++) {
       const c = shown[i];
-      if (state.binderAll && c.setId !== lastSet) { lastSet = c.setId; html.push(`<h3 class="grid-set">${esc(c.setName)}</h3>`); }
-      html.push(`<button data-action="zoom" data-id="${esc(c.id)}">${cardHTML(c, { qty: c.qty, low: true, dim: c.qty === 0 })}</button>`);
+      if (grouped && c.setId !== lastSet) { lastSet = c.setId; html.push(`<h3 class="grid-set">${esc(c.setName)}</h3>`); }
+      html.push(`<button data-action="zoom" data-id="${esc(c.id)}">${cardHTML(c, { qty: c.qty, low: true, dim: c.qty === 0, locked: c.locked && c.qty > 0 })}</button>`);
     }
     grid.insertAdjacentHTML('beforeend', html.join(''));
   };
+  $('#binder-cls').addEventListener('change', e => { state.binderCls = e.target.value; drawBinder(); });
   if (!shown.length) grid.innerHTML = '<p class="empty">Rien ici.</p>';
   more();
   const sentinel = $('#binder-more');
@@ -838,7 +873,7 @@ const wished = (k, c) => (k === 'give' ? state.tb.otherWish : state.myWish)?.has
 function drawPool(k) {
   const tb = state.tb, q = norm(tb.q[k]).trim();
   const picked = id => tb[k].filter(x => x === id).length;
-  const list = tb.pools[k].filter(c => (!tb.dbl[k] || c.qty > 1) && (!q || norm(c.name).includes(q)) && picked(c.id) < c.qty)
+  const list = tb.pools[k].filter(c => !c.locked && (!tb.dbl[k] || c.qty > 1) && (!q || norm(c.name).includes(q)) && picked(c.id) < c.qty)
     .sort((a, b) => (wished(k, b) - wished(k, a)) || (rankOf(a) - rankOf(b))).slice(0, 60);
   $(`#tb-pool-${k}`).innerHTML = list.map(c => `<button data-action="tb-add" data-k="${k}" data-id="${esc(c.id)}" title="${esc(c.name)} · ${esc(c.setName)}">
     ${cardHTML(c, { low: true, qty: c.qty - picked(c.id) })}${wished(k, c) ? '<span class="wish-badge">❤️</span>' : ''}</button>`).join('')
@@ -875,7 +910,7 @@ let opening = null;
 async function openPack(setId, free = false, count = 1, extra = {}) {
   const theme = setId === '__theme';
   const set = theme ? { id: '__theme', name: `Booster ${state.theme?.name || 'du jour'}`, logo: null, pack: { size: 5, price: 0 } }
-    : state.sets.find(s => s.id === setId);
+    : setById(setId);
   const pack = set.pack;
   let result;
   try { result = await api('/api/open', theme ? { theme: true } : { setId, free, count, ...extra }); }
@@ -883,7 +918,7 @@ async function openPack(setId, free = false, count = 1, extra = {}) {
   setBalance('pokepieces', result.pokepieces);
   syncFree(result);
   for (const k of ['goldPacks', 'pity', 'themeAvailable']) if (result[k] !== undefined) state.me[k] = result[k];
-  renderGold(); renderTheme(); refreshMissions();
+  renderGold(); renderTheme(); renderMystery(); refreshMissions();
   const multi = count > 1;
   for (const c of result.packs.flat()) c.mine = true; // cartes que je viens d'obtenir (vitrine possible)
   opening = { set, pack, packs: result.packs, cards: multi ? result.packs.flat() : result.cards, i: 0, revealed: false, setId, multi,
@@ -1045,6 +1080,10 @@ function confetti() {
 
 // ---------- Zoom avec effet 3D ----------
 const zoom = $('#zoom');
+const lockLabel = id => (state.myLocks?.has(id) ? '🔓 Retirer le cadenas' : '🔒 Verrouiller (jamais revendue ni échangée)');
+async function loadMyLocks() {
+  try { state.myLocks = new Set(await api('/api/locks')); } catch { state.myLocks = new Set(); }
+}
 function showZoom(c) {
   zoom.hidden = false;
   const backInfo = `
@@ -1070,6 +1109,7 @@ function showZoom(c) {
       <button class="btn" data-action="who-has" data-id="${esc(c.id)}">👥 Qui l'a ?</button>
     </div>
     <div id="who-has"></div>
+    ${!state.collUser && (c.qty > 0 || c.mine) ? `<button class="btn vitrine-btn" data-action="lock-toggle" data-id="${esc(c.id)}">${lockLabel(c.id)}</button>` : ''}
     ${!state.collUser && (c.qty > 0 || c.mine) ? `<button class="btn vitrine-btn" data-action="showcase-toggle" data-id="${esc(c.id)}">${state.myShowcase?.includes(c.id) ? '✕ Retirer de ma vitrine' : '⭐ Mettre dans ma vitrine'}</button>` : ''}
     </div></div>`;
 }
@@ -1134,6 +1174,18 @@ document.addEventListener('click', async e => {
     } catch (err) { toast(err.message, true); }
     return;
   }
+  if (a === 'lock-toggle') {
+    const id = el.dataset.id, on = !state.myLocks?.has(id);
+    try {
+      const r = await api('/api/locks', { cardId: id, on });
+      state.myLocks = new Set(r.locks);
+      el.textContent = lockLabel(id);
+      toast(on ? '🔒 Verrouillée : elle ne sera ni revendue ni échangée' : '🔓 Cadenas retiré');
+      const c = !state.collUser && state.binderCards?.find(x => x.id === id);
+      if (c) { c.locked = on; if (route() === 'classeur') drawBinder(); }
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
   if (a === 'who-has') {
     const box = $('#who-has');
     box.innerHTML = '<p class="small">Recherche…</p>';
@@ -1186,13 +1238,14 @@ document.addEventListener('click', async e => {
     } catch (err) { toast(err.message, true); viewTrades(); }
     return;
   }
-  if (a === 'binder-open') { state.binderSet = el.dataset.set || null; state.filter = 'all'; state.binderSearch = ''; window.scrollTo(0, 0); return viewBinder(); }
+  if (a === 'binder-open') { state.binderSet = el.dataset.set || null; state.filter = 'all'; state.binderSearch = ''; state.binderCls = ''; window.scrollTo(0, 0); return viewBinder(); }
   if (a === 'ext-show') { state.ext.show = el.dataset.k; return viewExtensions(); }
   if (a === 'ext-sort') { state.ext.sort = el.dataset.k; return viewExtensions(); }
   if (a === 'zoom-feed') return showZoom(state.feed[Number(el.dataset.i)]);
   if (a === 'zoom') return showZoom(state.binderCards.find(c => c.id === el.dataset.id));
   if (a === 'binder-set') { state.binderSet = el.dataset.set; return viewBinder(); }
   if (a === 'filter') { state.filter = el.dataset.filter; return drawBinder(); }
+  if (a === 'binder-sort') { state.binderSort = el.dataset.k; return drawBinder(); }
   if (a === 'sell') {
     if (!sellArmed) { sellArmed = true; el.textContent = 'Confirmer la revente ?'; setTimeout(() => { sellArmed = false; }, 3000); return; }
     sellArmed = false;
@@ -1286,6 +1339,7 @@ document.addEventListener('visibilitychange', refreshCasino);
     syncFree(state.me);
     loadMyShowcase();
     loadMyWish();
+    loadMyLocks();
     refreshMissions();
     if (location.search) history.replaceState(null, '', '/' + location.hash);
     listen();
