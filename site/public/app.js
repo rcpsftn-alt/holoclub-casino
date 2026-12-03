@@ -907,14 +907,18 @@ async function viewBoard() {
 const ov = $('#opening');
 let opening = null;
 
+let openBusy = false;
 async function openPack(setId, free = false, count = 1, extra = {}) {
   const theme = setId === '__theme';
   const set = theme ? { id: '__theme', name: `Booster ${state.theme?.name || 'du jour'}`, logo: null, pack: { size: 5, price: 0 } }
     : setById(setId);
   const pack = set.pack;
+  if (openBusy) return; // une seule ouverture à la fois (évite les doubles clics qui partent en rafale)
+  openBusy = true;
   let result;
   try { result = await api('/api/open', theme ? { theme: true } : { setId, free, count, ...extra }); }
   catch (e) { return toast(e.message, true); }
+  finally { openBusy = false; }
   setBalance('pokepieces', result.pokepieces);
   syncFree(result);
   for (const k of ['goldPacks', 'pity', 'themeAvailable']) if (result[k] !== undefined) state.me[k] = result[k];
@@ -1129,10 +1133,13 @@ zoom.addEventListener('click', e => { if (!e.target.closest('.flipcard, .rates-b
 
 // ---------- Clics ----------
 let sellArmed = false;
+const HUMAN_ONLY = new Set(['open', 'open10', 'open-gold', 'open-theme', 'tear', 'flip', 'reveal-all', 'again', 'again-gold', 'sell']);
 document.addEventListener('click', async e => {
   const el = e.target.closest('[data-action]');
   if (!el) return;
   const a = el.dataset.action;
+  // Ouvrir, déchirer, rouvrir, revendre : seulement avec un vrai clic (pas un clic simulé par un script)
+  if (!e.isTrusted && HUMAN_ONLY.has(a)) return;
   if (a === 'open') return openPack(el.dataset.set, el.dataset.free === '1');
   if (a === 'tear') return tear();
   if (a === 'flip') return flip();
@@ -1284,7 +1291,7 @@ document.addEventListener('click', async e => {
 
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { if (!zoom.hidden) zoom.hidden = true; else if (!ov.hidden) closeOpening(); }
-  if ((e.key === ' ' || e.key === 'Enter') && !ov.hidden && opening) {
+  if ((e.key === ' ' || e.key === 'Enter') && e.isTrusted && !ov.hidden && opening) {
     e.preventDefault();
     if ($('.pack', ov)) tear(); else if ($('.flip', ov)) flip();
   }
