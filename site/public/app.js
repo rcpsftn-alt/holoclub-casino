@@ -117,6 +117,16 @@ document.addEventListener('error', e => {
     return;
   }
   if (img.tagName === 'IMG' && img.parentElement?.classList.contains('card')) {
+    // Coupure passagère (souvent sur un x10, 50 images d'un coup) : on réessaie avant d'abandonner
+    const tries = Number(img.dataset.tries || 0);
+    if (tries < 3) {
+      img.dataset.tries = tries + 1;
+      const base = img.src.split('?')[0];
+      // 3e essai : la petite image si la grande refuse de venir
+      const src = tries === 2 ? base.replace('/high.webp', '/low.webp') : `${base}?r=${tries + 1}`;
+      setTimeout(() => { if (img.isConnected) img.src = src; }, 700 * (tries + 1));
+      return;
+    }
     img.outerHTML = placeholder({ name: img.dataset.name, number: img.dataset.num, rarity: img.dataset.rarity });
   }
 }, true);
