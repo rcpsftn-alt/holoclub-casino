@@ -102,6 +102,11 @@ function placeholder(c) {
 // Image introuvable : on affiche une carte de remplacement
 document.addEventListener('error', e => {
   const img = e.target;
+  // Logo d'extension introuvable : on affiche le nom à la place
+  if (img.tagName === 'IMG' && (img.classList.contains('set-logo') || img.classList.contains('pack-logo'))) {
+    img.outerHTML = `<div class="${img.classList.contains('set-logo') ? 'set-name-big' : 'pack-name'}">${esc(img.alt || '')}</div>`;
+    return;
+  }
   if (img.tagName === 'IMG' && img.parentElement?.classList.contains('card')) {
     img.outerHTML = placeholder({ name: img.dataset.name, number: img.dataset.num, rarity: img.dataset.rarity });
   }
@@ -171,7 +176,7 @@ function renderLogin() {
 async function viewShop() {
   const v = $('#view');
   v.innerHTML = `<h1>Boutique</h1><p class="sub">Choisis une extension et ouvre un booster avec tes Poképièces.</p>
-    <div id="daily"></div><div id="convert"></div>
+    <div id="free"></div><div id="daily"></div><div id="convert"></div>
     <div class="shop-tools">
       <input id="shop-search" type="search" placeholder="Chercher une extension…" value="${esc(state.shopSearch)}" aria-label="Chercher une extension">
       <div id="series" class="chips"></div>
@@ -181,6 +186,7 @@ async function viewShop() {
   const [{ sets, convert, dailyPoke }, feed] = await Promise.all([api('/api/sets'), api('/api/feed')]);
   Object.assign(state, { sets, convert, dailyPoke });
   state.shopSerie ||= sets[0]?.serie || 'all';
+  renderFree();
   renderDaily();
   renderConvert();
   renderSeries();
@@ -190,6 +196,53 @@ async function viewShop() {
     ? feed.map(c => `<div class="feed-item">${cardHTML(c)}<b>${esc(c.name)}</b>par ${esc(c.by)}</div>`).join('')
     : '<p class="empty">Personne n\'a encore tiré de grosse carte. À toi de jouer !</p>';
 }
+
+// Bouton d'achat : gratuit tant qu'il reste des boosters gratuits, sinon en Poképièces
+function buyButton(s) {
+  if (state.me.freePacks > 0) {
+    return `<button class="btn btn-gold" data-action="open" data-set="${esc(s.id)}" data-free="1">
+      Booster gratuit<small>🎁 ${state.me.freePacks} restant${state.me.freePacks > 1 ? 's' : ''}</small></button>`;
+  }
+  return `<button class="btn btn-holo" data-action="open" data-set="${esc(s.id)}" data-price="${s.pack.price}">
+    Ouvrir un booster<small>${coinIcon('pokepieces')}${fmt(s.pack.price)}</small></button>`;
+}
+
+// ---------- Boosters gratuits (1 toutes les 10 min, 20 max) ----------
+let freeDeadline = 0; // instant où le prochain booster gratuit arrive (horloge du navigateur)
+function syncFree(d) {
+  if (d.freePacks === undefined) return;
+  const before = state.me.freePacks;
+  state.me.freePacks = d.freePacks;
+  state.me.freeMax = d.freeMax || state.me.freeMax || 20;
+  freeDeadline = d.nextFreeIn == null ? 0 : Date.now() + d.nextFreeIn;
+  renderFree();
+  if ((before > 0) !== (d.freePacks > 0)) renderSets();
+}
+function renderFree() {
+  const el = $('#free');
+  if (!el || !state.me) return;
+  const n = state.me.freePacks || 0, max = state.me.freeMax || 20;
+  const left = freeDeadline ? Math.max(0, freeDeadline - Date.now()) : 0;
+  const mm = String(Math.floor(left / 60000)).padStart(2, '0'), ss = String(Math.floor(left / 1000) % 60).padStart(2, '0');
+  el.innerHTML = `<div class="free-box">
+    <div class="free-ico">🎁</div>
+    <div class="daily-text"><b>Boosters gratuits : ${n} / ${max}</b>
+      <span>${n >= max ? 'Stock plein, ouvre-les !' : `+1 dans ${mm}:${ss}`} · 1 toutes les 10 min</span></div>
+    <div class="free-bar"><i style="width:${(n / max * 100).toFixed(1)}%"></i></div>
+  </div>`;
+}
+// Le minuteur avance tout seul ; à zéro, on ajoute le booster sans attendre le serveur
+setInterval(() => {
+  if (!state.me || !freeDeadline) return;
+  if (Date.now() >= freeDeadline) {
+    const was = state.me.freePacks;
+    state.me.freePacks = Math.min((state.me.freeMax || 20), was + 1);
+    freeDeadline = state.me.freePacks >= (state.me.freeMax || 20) ? 0 : freeDeadline + 10 * 60 * 1000;
+    if (was === 0) renderSets();
+    else document.querySelectorAll('[data-free="1"] small').forEach(e => { e.textContent = `🎁 ${state.me.freePacks} restant${state.me.freePacks > 1 ? 's' : ''}`; });
+  }
+  renderFree();
+}, 1000);
 
 // Séries (Méga-Évolution, Écarlate et Violet…), de la plus récente à la plus ancienne
 function seriesList() {
@@ -224,8 +277,7 @@ function renderSets() {
         <div class="progress"><i style="width:${(s.owned / s.total * 100).toFixed(1)}%"></i></div>
         <div class="set-meta">${esc(s.pack.label)}${s.releaseDate ? ` · ${esc(s.releaseDate.slice(0, 4))}` : ''}</div>
         <div class="buy">
-          <button class="btn btn-holo" data-action="open" data-set="${esc(s.id)}" data-price="${s.pack.price}">
-            Ouvrir un booster<small>${coinIcon('pokepieces')}${fmt(s.pack.price)}</small></button>
+          ${buyButton(s)}
           <button class="btn btn-rates" data-action="rates" data-set="${esc(s.id)}" title="Taux de cette extension">%</button>
         </div>
       </div>
@@ -298,7 +350,7 @@ function refreshConvert() {
 }
 
 function refreshBuyButtons() {
-  document.querySelectorAll('[data-action="open"]').forEach(b => { b.disabled = Number(b.dataset.price) > state.me.pokepieces; });
+  document.querySelectorAll('[data-action="open"]:not([data-free])').forEach(b => { b.disabled = Number(b.dataset.price) > state.me.pokepieces; });
 }
 
 // ---------- Classeur ----------
@@ -353,13 +405,14 @@ async function viewBoard() {
 const ov = $('#opening');
 let opening = null;
 
-async function openPack(setId) {
+async function openPack(setId, free = false) {
   const set = state.sets.find(s => s.id === setId);
   const pack = set.pack;
   let result;
-  try { result = await api('/api/open', { setId }); }
+  try { result = await api('/api/open', { setId, free }); }
   catch (e) { return toast(e.message, true); }
   setBalance('pokepieces', result.pokepieces);
+  syncFree(result);
   opening = { set, pack, cards: result.cards, i: 0, revealed: false, setId };
 
   ov.hidden = false;
@@ -370,7 +423,7 @@ async function openPack(setId) {
       <div class="pack-top"></div>
       <div class="pack-body">
         <div class="pack-kind">Booster · ${pack.size} cartes</div>
-        ${set.logo ? `<img class="pack-logo" src="${esc(set.logo)}" alt="">` : `<div class="pack-name">${esc(set.name)}</div>`}
+        ${set.logo ? `<img class="pack-logo" src="${esc(set.logo)}" alt="${esc(set.name)}">` : `<div class="pack-name">${esc(set.name)}</div>`}
         <div class="pack-ball"></div>
       </div>
     </div>`;
@@ -435,10 +488,11 @@ function showRecap() {
   $('.opening-stage', ov).after(recap);
   const news = opening.cards.filter(c => c.isNew).length;
   $('.opening-hint', ov).textContent = news ? `${news} nouvelle${news > 1 ? 's' : ''} carte${news > 1 ? 's' : ''} dans ton classeur` : 'Que des doubles cette fois';
-  const can = state.me.pokepieces >= opening.pack.price;
+  const freeLeft = state.me.freePacks > 0;
+  const can = freeLeft || state.me.pokepieces >= opening.pack.price;
   $('.opening-actions', ov).innerHTML = `
-    <button class="btn btn-holo" data-action="again" ${can ? '' : 'disabled'}>
-      Rouvrir · ${coinIcon('pokepieces', true)}${fmt(opening.pack.price)}</button>
+    <button class="btn ${freeLeft ? 'btn-gold' : 'btn-holo'}" data-action="again" ${can ? '' : 'disabled'}>
+      ${freeLeft ? `Rouvrir gratuit · 🎁 ${state.me.freePacks}` : `Rouvrir · ${coinIcon('pokepieces', true)}${fmt(opening.pack.price)}`}</button>
     <button class="btn" data-action="close-opening">Fermer</button>`;
 }
 
@@ -506,12 +560,12 @@ document.addEventListener('click', async e => {
   const el = e.target.closest('[data-action]');
   if (!el) return;
   const a = el.dataset.action;
-  if (a === 'open') return openPack(el.dataset.set);
+  if (a === 'open') return openPack(el.dataset.set, el.dataset.free === '1');
   if (a === 'tear') return tear();
   if (a === 'flip') return flip();
   if (a === 'reveal-all') return showRecap();
   if (a === 'close-opening') return closeOpening();
-  if (a === 'again') { const { setId } = opening; ov.classList.remove('recap-mode'); return openPack(setId); }
+  if (a === 'again') { const { setId } = opening; ov.classList.remove('recap-mode'); return openPack(setId, state.me.freePacks > 0); }
   if (a === 'serie') { state.shopSerie = el.dataset.serie; renderSeries(); return renderSets(); }
   if (a === 'rates') return showRates(el.dataset.set);
   if (a === 'close-zoom') { zoom.hidden = true; return; }
@@ -587,6 +641,7 @@ async function refreshCasino() {
   if (!state.me || document.hidden) return;
   try {
     const me = await api('/api/me');
+    syncFree(me);
     if (me.coins !== state.me.coins) {
       const diff = (me.coins ?? 0) - (state.me.coins ?? 0);
       if (state.me.coins != null && me.coins != null && diff > 0) toast(`+${fmt(diff)} CasinoCoins`);
@@ -603,6 +658,7 @@ document.addEventListener('visibilitychange', refreshCasino);
   try {
     state.me = await api('/api/me');
     state.shown = { coins: state.me.coins, pokepieces: state.me.pokepieces };
+    syncFree(state.me);
     if (location.search) history.replaceState(null, '', '/' + location.hash);
     listen();
   } catch { state.me = null; }

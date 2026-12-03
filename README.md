@@ -93,6 +93,7 @@ Tout est dans `site/economy.js` et `bot/games.js` :
 | Poképièces de départ | 400 |
 | Daily casino (`/daily` sur Discord) | 250 CasinoCoins, toutes les 20 h |
 | Daily boosters (sur le site) | 200 Poképièces, toutes les 20 h |
+| Boosters gratuits | 1 toutes les 10 min, stock de 20 max (`FREE_PACK_*` dans economy.js) |
 | Conversion | 20 CasinoCoins = 1 Poképièce, minimum 20, sens unique |
 | Booster | 200 Poképièces (120 pour les boosters spéciaux de 4-5 cartes) |
 | Structure des boosters | Selon l'époque : 11 cartes (Wizards), 9 (EX), 10 (DP → Méga-Évolution, hit en dernier). Spéciaux : 30 ans (5 cartes, Pikachu garanti), Célébrations (4 cartes) |

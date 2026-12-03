@@ -431,3 +431,13 @@ h2 { font-size: 18px; margin: 28px 0 12px; }
 .flip-back small { color: var(--muted); font-size: 11px; margin-top: 6px; }
 .zoom-info .small { color: var(--muted); font-size: 12px; }
 @media (prefers-reduced-motion: reduce) { .flipcard { transition: none; } }
+
+/* ---------- Boosters gratuits ---------- */
+.free-box {
+  position: relative; overflow: hidden; display: flex; align-items: center; gap: 14px; padding: 14px 16px 18px;
+  border-radius: var(--radius); margin-bottom: 8px;
+  background: linear-gradient(120deg, #3a2a12, #2a2050); border: 1px solid #ffd25e40;
+}
+.free-ico { font-size: 28px; }
+.free-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; background: #ffffff10; }
+.free-bar i { display: block; height: 100%; background: linear-gradient(90deg, #ffd25e, #ff8fd0); transition: width .4s; }

@@ -46,6 +46,8 @@ done
 if [ -z "$URL" ]; then echo "Le tunnel n'a pas donné d'adresse (voir logs/tunnel.log)."; exit 1; fi
 sed -i '' -E "s#^PUBLIC_URL=.*#PUBLIC_URL=$URL#" .env
 echo "$URL" > "$LOGS/adresse.txt"
+# Met à jour l'adresse fixe (GitHub Pages) : les joueurs gardent toujours le même lien
+./scripts/publier-adresse.sh "$URL" >> "$LOGS/adresse-fixe.log" 2>&1 &
 
 # 2. Site (relancé automatiquement s'il s'arrête : l'adresse du tunnel ne change pas)
 start_site() { (cd site && exec node server.js) >> "$LOGS/site.log" 2>&1 & SITE_PID=$!; pids+=($SITE_PID); }
@@ -69,7 +71,11 @@ pids+=($!)
 
 echo ""
 echo "HoloClub est en ligne : $URL"
-echo "À ajouter dans Discord (OAuth2 > Redirects) : $URL/auth/callback"
+if grep -qE '^OAUTH_REDIRECT_URI=.+' .env; then
+  echo "Lien fixe pour les joueurs : $(grep -E '^OAUTH_REDIRECT_URI=' .env | cut -d= -f2 | sed 's#callback.html##')"
+else
+  echo "À ajouter dans Discord (OAuth2 > Redirects) : $URL/auth/callback"
+fi
 echo "Bot : $BOT"
 echo "Journaux : $LOGS"
 echo ""

@@ -13,6 +13,7 @@ import { classFromRarity, CLASS_TIER, SUBSETS } from '../economy.js';
 
 const API = 'https://api.tcgdex.net/v2';
 const OUT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'cards.json');
+const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const SKIP_SERIES = new Set(['tcgp', 'mc', 'tk']);
 const MIN_CARDS = 15; // en dessous (avec image), pas de booster crédible
 
@@ -77,10 +78,11 @@ function buildSet(id) {
     const cls = classFromRarity(rarity);
     cards.push({ id: c.id, name: c.name, number: c.localId, image, rarity, cls, tier: CLASS_TIER[cls], ...(c.image ? {} : { lang: 'en' }) });
   }
-  const logo = fr.logo || en?.logo;
+  // Logos possibles, vérifiés plus bas (certains n'existent qu'en .png ou qu'en anglais)
+  const logos = [fr.logo, en?.logo].filter(Boolean).flatMap(l => [`${l}.webp`, `${l}.png`]);
   return {
     id: fr.id, name: fr.name, serie: fr.serie?.id || '', serieName: fr.serie?.name || '',
-    releaseDate: fr.releaseDate || '', logo: logo ? `${logo}.webp` : null, cards,
+    releaseDate: fr.releaseDate || '', logo: null, logos, cards,
   };
 }
 
@@ -105,6 +107,35 @@ for (const id of ids) {
   }
   sets.push(s);
 }
+
+// 3. Vérifie que chaque image existe vraiment (l'API annonce parfois des images absentes du CDN).
+//    Image française absente -> image anglaise ; aucune image -> carte retirée des boosters (noImage).
+async function exists(url) {
+  for (let i = 0; i < 3; i++) {
+    try { return (await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(15_000) })).status === 200; }
+    catch { await new Promise(r => setTimeout(r, 500)); }
+  }
+  return false;
+}
+process.stdout.write('Vérification des images… ');
+const checks = [];
+for (const s of sets) {
+  checks.push(async () => { for (const l of s.logos) if (await exists(l)) { s.logo = l; break; } delete s.logos; });
+  for (const c of s.cards) {
+    checks.push(async () => {
+      // Illustration fournie à la main (public/cards/<extension>/<numéro>/high.webp) : prioritaire
+      const local = path.join(PUBLIC, 'cards', s.id, c.number, 'high.webp');
+      if (fs.existsSync(local)) { c.image = `/cards/${s.id}/${c.number}`; delete c.lang; return; }
+      if (await exists(`${c.image}/low.webp`)) return;
+      const enImg = c.image.replace('/fr/', '/en/');
+      if (enImg !== c.image && await exists(`${enImg}/low.webp`)) { c.image = enImg; c.lang = 'en'; return; }
+      c.noImage = true;
+    });
+  }
+}
+await mapLimit(checks, 32, fn => fn());
+const broken = sets.flatMap(s => s.cards.filter(c => c.noImage).map(c => c.id));
+console.log(`${broken.length} carte(s) sans aucune image${broken.length ? ` (retirées des boosters) : ${broken.join(', ')}` : ''}`);
 
 // Les plus récentes d'abord
 sets.sort((a, b) => (b.releaseDate || '').localeCompare(a.releaseDate || ''));

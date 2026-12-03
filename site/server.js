@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import {
   START_COINS, DAILY_COINS, START_POKE, DAILY_POKE, DAILY_COOLDOWN_MS, CONVERT_RATE, CONVERT_MIN,
+  FREE_PACK_EVERY_MS, FREE_PACK_MAX, FREE_PACK_START,
   SELL_VALUE, TIER_LABEL, CLASS_LABEL, CLASS_TIER, classFromRarity, packFor, drawPack, packStats,
 } from './economy.js';
 
@@ -28,6 +29,9 @@ const WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL || '';
 const DEV_LOGIN = process.env.DEV_LOGIN === '1';
 const SECURE_COOKIE = PUBLIC_URL.startsWith('https://');
 const SESSION_DAYS = 30;
+// Adresse de retour Discord. Par défaut <PUBLIC_URL>/auth/callback ; avec l'adresse fixe
+// (pages/callback.html sur GitHub Pages), elle ne change plus quand le tunnel change d'adresse.
+const OAUTH_REDIRECT = process.env.OAUTH_REDIRECT_URI || `${PUBLIC_URL}/auth/callback`;
 // Casino externe (bot Lecaz) : ses jetons sont les CasinoCoins. Sans ces deux variables,
 // le site garde ses propres CasinoCoins (colonne users.coins) comme avant.
 const LECAZ_URL = (process.env.LECAZ_URL || '').replace(/\/$/, '');
@@ -58,7 +62,7 @@ for (const set of catalog.sets) {
     c.cls ||= classFromRarity(c.rarity);
     c.tier = CLASS_TIER[c.cls];
     CARD.set(c.id, c);
-    (pools[c.cls] ||= []).push(c);
+    if (!c.noImage) (pools[c.cls] ||= []).push(c); // une carte sans image ne sort pas des boosters
   }
   POOLS.set(set.id, pools);
   // Structure du booster et chances exactes (les mêmes que celles utilisées pour le tirage)
@@ -86,6 +90,8 @@ db.exec(`
     pokepieces INTEGER NOT NULL DEFAULT 0 CHECK (pokepieces >= 0),
     last_daily INTEGER NOT NULL DEFAULT 0,
     last_daily_poke INTEGER NOT NULL DEFAULT 0,
+    free_packs INTEGER NOT NULL DEFAULT 0,
+    free_packs_at INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS sessions (
@@ -125,6 +131,11 @@ db.exec(`
     console.log(`Migration : Poképièces ajoutées (${START_POKE} par joueur existant).`);
   }
   if (!has('ledger', 'currency')) db.exec(`ALTER TABLE ledger ADD COLUMN currency TEXT NOT NULL DEFAULT 'cc'`);
+  if (!has('users', 'free_packs')) {
+    db.exec(`ALTER TABLE users ADD COLUMN free_packs INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE users ADD COLUMN free_packs_at INTEGER NOT NULL DEFAULT 0;`);
+    db.prepare('UPDATE users SET free_packs = ?, free_packs_at = ?').run(FREE_PACK_START, Date.now());
+  }
 }
 
 const q = {
@@ -136,6 +147,7 @@ const q = {
   addPoke: db.prepare('UPDATE users SET pokepieces = pokepieces + ? WHERE id = ? AND pokepieces + ? >= 0'),
   setDaily: db.prepare('UPDATE users SET last_daily = ? WHERE id = ?'),
   setDailyPoke: db.prepare('UPDATE users SET last_daily_poke = ? WHERE id = ?'),
+  setFreePacks: db.prepare('UPDATE users SET free_packs = ?, free_packs_at = ? WHERE id = ?'),
   ledger: db.prepare('INSERT INTO ledger (user_id, delta, currency, reason, created_at) VALUES (?, ?, ?, ?, ?)'),
   session: db.prepare('SELECT user_id FROM sessions WHERE token = ? AND expires > ?'),
   insertSession: db.prepare('INSERT INTO sessions (token, user_id, expires) VALUES (?, ?, ?)'),
@@ -183,11 +195,22 @@ function findOrCreateUser({ discordId, name, avatar }) {
     } else {
       const r = q.insertUser.run(discordId, name, avatar, START_COINS, START_POKE, Date.now());
       const id = Number(r.lastInsertRowid);
+      q.setFreePacks.run(FREE_PACK_START, Date.now(), id);
       q.ledger.run(id, START_COINS, 'cc', 'bienvenue', Date.now());
       q.ledger.run(id, START_POKE, 'pp', 'bienvenue', Date.now());
     }
     return q.userByDiscord.get(discordId);
   });
+}
+
+// Boosters gratuits : on compte ceux gagnés depuis free_packs_at (1 toutes les 10 min, 20 max).
+// Le minuteur ne tourne que tant que le stock n'est pas plein.
+function freePacksOf(u, now = Date.now()) {
+  if (u.free_packs >= FREE_PACK_MAX) return { freePacks: u.free_packs, nextFreeIn: null, freeMax: FREE_PACK_MAX, freeAt: u.free_packs_at };
+  const earned = Math.floor((now - u.free_packs_at) / FREE_PACK_EVERY_MS);
+  const count = Math.min(FREE_PACK_MAX, u.free_packs + earned);
+  const at = count >= FREE_PACK_MAX ? now : u.free_packs_at + earned * FREE_PACK_EVERY_MS;
+  return { freePacks: count, nextFreeIn: count >= FREE_PACK_MAX ? null : at + FREE_PACK_EVERY_MS - now, freeMax: FREE_PACK_MAX, freeAt: at };
 }
 
 function publicUser(u) {
@@ -199,6 +222,7 @@ function publicUser(u) {
     pokepieces: u.pokepieces,
     nextDaily: Math.max(0, u.last_daily + DAILY_COOLDOWN_MS - Date.now()),
     nextDailyPoke: Math.max(0, u.last_daily_poke + DAILY_COOLDOWN_MS - Date.now()),
+    ...freePacksOf(u),
   };
 }
 
@@ -412,7 +436,7 @@ const routes = {
     url.search = new URLSearchParams({
       client_id: CLIENT_ID,
       response_type: 'code',
-      redirect_uri: `${PUBLIC_URL}/auth/callback`,
+      redirect_uri: OAUTH_REDIRECT,
       scope: 'identify',
       state,
       prompt: 'none',
@@ -435,7 +459,7 @@ const routes = {
         client_secret: CLIENT_SECRET,
         grant_type: 'authorization_code',
         code,
-        redirect_uri: `${PUBLIC_URL}/auth/callback`,
+        redirect_uri: OAUTH_REDIRECT,
       }),
     });
     if (!tokenRes.ok) return redirect(res, '/?erreur=connexion');
@@ -497,7 +521,15 @@ const routes = {
     if (!set) throw new HttpError(400, 'Extension inconnue');
 
     const result = tx(() => {
-      changeCoins(u.id, -set.pack.price, `booster:${set.id}`, 'pp');
+      if (body.free) {
+        // Booster gratuit : on consomme un booster du stock (relu dans la transaction)
+        const fp = freePacksOf(q.userById.get(u.id));
+        if (fp.freePacks < 1) throw new HttpError(400, 'Plus de booster gratuit, le prochain arrive bientôt');
+        const wasFull = fp.freePacks >= FREE_PACK_MAX;
+        q.setFreePacks.run(fp.freePacks - 1, wasFull ? Date.now() : fp.freeAt, u.id);
+      } else {
+        changeCoins(u.id, -set.pack.price, `booster:${set.id}`, 'pp');
+      }
       const before = new Set(q.ownedAll.all(u.id).map(r => r.card_id));
       const cards = drawPack(set.pack, POOLS.get(set.id)); // dans l'ordre : le hit sort en dernier
       const out = [];
@@ -507,7 +539,8 @@ const routes = {
         out.push(cardOut(c, { isNew: !before.has(c.id) }));
         before.add(c.id);
       }
-      return { cards: out, pokepieces: q.userById.get(u.id).pokepieces };
+      const after = q.userById.get(u.id);
+      return { cards: out, pokepieces: after.pokepieces, ...freePacksOf(after) };
     });
     notify(u.id);
     announce(u, result.cards);

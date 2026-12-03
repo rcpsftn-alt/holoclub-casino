@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0d1a">
+<meta name="robots" content="noindex, nofollow">
+<title>HoloClub</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="manifest" href="manifest.webmanifest">
+<style>
+  :root { --bg: #0b0d1a; --panel: #171b35; --line: #262b52; --text: #eef0ff; --muted: #9097c2;
+          --holo: linear-gradient(115deg, #7cf7ff, #b98cff 45%, #ff8fd0 75%, #ffd25e); }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px; color: var(--text);
+         font: 16px/1.5 ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: radial-gradient(circle at 50% 0%, #2a2160, var(--bg) 60%); }
+  .card { width: 100%; max-width: 380px; text-align: center; background: var(--panel); border: 1px solid var(--line);
+          border-radius: 20px; padding: 30px 24px; }
+  img { width: 72px; height: 72px; }
+  h1 { margin: 10px 0 6px; font-size: 34px; letter-spacing: -0.03em; background: var(--holo);
+       -webkit-background-clip: text; background-clip: text; color: transparent; }
+  p { margin: 0 0 14px; color: var(--muted); }
+  .spin { width: 30px; height: 30px; margin: 6px auto 14px; border: 3px solid var(--line); border-top-color: #b98cff;
+          border-radius: 50%; animation: s .8s linear infinite; }
+  @keyframes s { to { transform: rotate(360deg); } }
+  a.btn { display: inline-block; margin-top: 4px; padding: 12px 18px; border-radius: 12px; font-weight: 800;
+          color: #0b0d1a; text-decoration: none; background: var(--holo); }
+  .hidden { display: none; }
+  small { color: var(--muted); display: block; margin-top: 16px; font-size: 13px; }
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+</style>
+</head>
+<body>
+<main class="card">
+  <img src="icon.svg" alt="">
+  <h1>HoloClub</h1>
+  <section id="loading"><div class="spin"></div><p>On t'emmène au HoloClub…</p></section>
+  <section id="off" class="hidden">
+    <p>Le HoloClub est fermé pour le moment (l'ordinateur qui l'héberge est éteint). Reviens un peu plus tard !</p>
+    <a class="btn" href="" id="retry">Réessayer</a>
+  </section>
+  <small>Garde cette page en favori ou ajoute-la à ton écran d'accueil : elle mène toujours au bon endroit.</small>
+</main>
+<script src="go.js?v=1"></script>
+</body>
+</html>

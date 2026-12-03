@@ -14,6 +14,11 @@ export const DAILY_COOLDOWN_MS = 20 * 60 * 60 * 1000; // 20 h, pour ne pas punir
 export const CONVERT_RATE = 20;
 export const CONVERT_MIN = 20;          // en CasinoCoins
 
+// Boosters gratuits : 1 toutes les 10 minutes, on peut en stocker 20 au maximum
+export const FREE_PACK_EVERY_MS = 10 * 60 * 1000;
+export const FREE_PACK_MAX = 20;
+export const FREE_PACK_START = 1; // offert à la création du compte (et aux comptes existants)
+
 // Prix d'un booster en Poképièces (les petits boosters spéciaux de 4-5 cartes coûtent moins cher)
 export const PACK_PRICE = 200;
 export const SMALL_PACK_PRICE = 120;
@@ -24,24 +29,25 @@ export const SMALL_PACK_PRICE = 120;
 //   H1 Double rare, V, VMAX, VSTAR, LV.X, Prime, Radieux, Magnifique, HIGH-TECH…
 //   UR Ultra rare / Full Art · IR Illustration rare · SH Chromatique (shiny)
 //   SIR Illustration spéciale rare · HR Hyper rare / secrète / gold
-//   PIKA Pikachu Rare (série 30 ans)
+//   PIKA Pikachu Rare (série 30 ans) · RGB RGB Rare (les 3 Mew de la série 30 ans)
 // ---------------------------------------------------------------------------
 export const CLASS_LABEL = {
   C: 'Commune', U: 'Peu commune', R: 'Rare', RH: 'Rare holo', H1: 'Double rare / V', UR: 'Ultra rare',
   IR: 'Illustration rare', SH: 'Chromatique', SIR: 'Illustration spéciale rare', HR: 'Hyper rare', PIKA: 'Pikachu Rare',
+  RGB: 'RGB Rare',
 };
 // Palier d'affichage (couleur, brillance, annonces) : C, U, R, H (holo), X (gros hit)
-export const CLASS_TIER = { C: 'C', U: 'U', R: 'R', RH: 'H', H1: 'H', PIKA: 'H', UR: 'X', IR: 'X', SH: 'X', SIR: 'X', HR: 'X' };
+export const CLASS_TIER = { C: 'C', U: 'U', R: 'R', RH: 'H', H1: 'H', PIKA: 'H', UR: 'X', IR: 'X', SH: 'X', SIR: 'X', HR: 'X', RGB: 'X' };
 export const TIER_LABEL = { C: 'Commune', U: 'Peu commune', R: 'Rare', H: 'Holo', X: 'Ultra rare' };
 // Valeur de revente d'un double (en Poképièces)
-export const SELL_VALUE = { C: 5, U: 10, R: 25, RH: 40, H1: 60, PIKA: 60, UR: 120, IR: 120, SH: 120, SIR: 300, HR: 400 };
+export const SELL_VALUE = { C: 5, U: 10, R: 25, RH: 40, H1: 60, PIKA: 60, UR: 120, IR: 120, SH: 120, SIR: 300, HR: 400, RGB: 2000 };
 
 const RARITY_CLASS = {
   'commune': 'C', 'peu commune': 'U', 'rare': 'R',
   'holo rare': 'RH', 'rare holo': 'RH',
   'double rare': 'H1', 'holo rare v': 'H1', 'holo rare vmax': 'H1', 'holo rare vstar': 'H1', 'rare holo lv.x': 'H1',
   'rare prime': 'H1', 'légende': 'H1', 'radieux rare': 'H1', 'magnifique': 'H1', 'high-tech rare': 'H1',
-  'mega attack rare': 'H1', 'rgb rare': 'H1', 'futuristic rare': 'H1',
+  'mega attack rare': 'H1', 'futuristic rare': 'H1', 'rgb rare': 'RGB',
   'ultra rare': 'UR', 'dresseur full art': 'UR', 'chromatique ultra rare': 'UR',
   'illustration rare': 'IR',
   'shiny rare': 'SH', 'shiny rare v': 'SH', 'shiny rare vmax': 'SH',
@@ -99,7 +105,7 @@ const SPECIAL = {
   // 30 ans : 5 cartes et un Pikachu garanti
   '30th': {
     label: '5 cartes · 1 rare · 1 Pikachu garanti', price: SMALL_PACK_PRICE,
-    slots: [C, C, C, { R: 55, H1: 25, IR: 13, SIR: 5, HR: 2 }, { PIKA: 1 }],
+    slots: [C, C, C, { R: 55, H1: 25, IR: 13, SIR: 5, HR: 2, RGB: 1 }, { PIKA: 1 }],
   },
   // Célébrations (25 ans) : 4 cartes, la dernière est holo ou mieux
   cel25: { label: '4 cartes · 1 holo garantie', price: SMALL_PACK_PRICE, slots: [R, R, R, { RH: 55, H1: 35, UR: 7, HR: 3 }] },
@@ -119,11 +125,12 @@ export function packFor(set) {
 // ---------------------------------------------------------------------------
 // Tirage et calcul des chances (même logique pour les deux, pour que les taux affichés soient exacts)
 // ---------------------------------------------------------------------------
-const FALLBACK = ['C', 'U', 'R', 'RH', 'H1', 'PIKA', 'UR', 'IR', 'SH', 'SIR', 'HR'];
+const FALLBACK = ['C', 'U', 'R', 'RH', 'H1', 'PIKA', 'UR', 'IR', 'SH', 'SIR', 'HR', 'RGB'];
 
-// Taux fixes, quelle que soit l'époque : une gold / hyper rare / secrète sort 1 booster sur 400.
-// (Dans les emplacements, le poids de HR indique seulement où elle peut sortir.)
-export const FIXED_CHANCE = { HR: 1 / 400 };
+// Taux fixes, quelle que soit l'époque : une gold / hyper rare / secrète sort 1 booster sur 400,
+// un Mew RGB (série 30 ans) 1 booster sur 4 000.
+// (Dans les emplacements, le poids de ces classes indique seulement où elles peuvent sortir.)
+export const FIXED_CHANCE = { HR: 1 / 400, RGB: 1 / 4000 };
 
 // Probabilités réelles d'un emplacement pour une extension donnée : { classe: probabilité }
 export function slotOdds(slot, pools) {
