@@ -121,6 +121,10 @@ export function packFor(set) {
 // ---------------------------------------------------------------------------
 const FALLBACK = ['C', 'U', 'R', 'RH', 'H1', 'PIKA', 'UR', 'IR', 'SH', 'SIR', 'HR'];
 
+// Taux fixes, quelle que soit l'époque : une gold / hyper rare / secrète sort 1 booster sur 400.
+// (Dans les emplacements, le poids de HR indique seulement où elle peut sortir.)
+export const FIXED_CHANCE = { HR: 1 / 400 };
+
 // Probabilités réelles d'un emplacement pour une extension donnée : { classe: probabilité }
 export function slotOdds(slot, pools) {
   const avail = Object.entries(slot).filter(([k, w]) => w > 0 && pools[k]?.length);
@@ -128,8 +132,15 @@ export function slotOdds(slot, pools) {
     const k = FALLBACK.find(c => pools[c]?.length);
     return { [k]: 1 };
   }
-  const total = avail.reduce((s, [, w]) => s + w, 0);
-  return Object.fromEntries(avail.map(([k, w]) => [k, w / total]));
+  const fixed = avail.filter(([k]) => FIXED_CHANCE[k] !== undefined);
+  const free = avail.filter(([k]) => FIXED_CHANCE[k] === undefined);
+  const fixedTotal = fixed.reduce((s, [k]) => s + FIXED_CHANCE[k], 0);
+  const rest = free.length ? 1 - fixedTotal : 0;
+  const total = free.reduce((s, [, w]) => s + w, 0);
+  return Object.fromEntries([
+    ...free.map(([k, w]) => [k, (w / total) * rest]),
+    ...fixed.map(([k]) => [k, FIXED_CHANCE[k] / (free.length ? 1 : fixedTotal)]),
+  ]);
 }
 
 function pick(odds) {
