@@ -56,8 +56,9 @@ if (!fs.existsSync(CARDS_FILE)) {
   console.error('Pas de data/cards.json. Lance "npm run cards" (vraies cartes TCGdex) ou "npm run demo-cards".');
   process.exit(1);
 }
-// Un booster revendu en entier ne doit jamais rapporter plus que cette part de son prix (sinon, argent infini)
-const MAX_RESALE = 0.8;
+// Un booster revendu en entier rapporte au plus cette part de son prix (au-delà, on baisse les petites cartes)
+const MAX_RESALE = 0.5;
+const SMALL_CARDS = new Set(['C', 'U', 'R', 'RH', 'PIKA']);
 const catalog = JSON.parse(fs.readFileSync(CARDS_FILE, 'utf8'));
 const CARD = new Map();       // id -> carte
 const SET = new Map();        // id -> extension
@@ -83,9 +84,19 @@ for (const set of catalog.sets) {
   // comme une commune, sinon ouvrir puis revendre rapporterait plus que le prix du booster.
   const guaranteed = new Set(set.pack.slots.map(sl => Object.entries(slotOdds(sl, pools, set.pack.fixed))).filter(o => o.length === 1).map(o => o[0][0]));
   set.sell = Object.fromEntries(Object.keys(pools).map(k => [k, guaranteed.has(k) ? Math.min(SELL_VALUE[k], SELL_VALUE.C) : SELL_VALUE[k]]));
+  // Plafond : revendre tout un booster rapporte au plus MAX_RESALE de son prix. Si l'extension dépasse,
+  // on baisse seulement les petites cartes (communes, peu communes, rares, holos) ; les grosses gardent leur valeur.
+  const slotOddsAll = set.pack.slots.map(sl => Object.entries(slotOdds(sl, pools, set.pack.fixed)));
+  const resaleOf = keep => slotOddsAll.reduce((n, o) => n + o.reduce((m, [k, p]) => m + (keep(k) ? p * set.sell[k] : 0), 0), 0);
+  const target = set.pack.price * MAX_RESALE;
+  const lowEv = resaleOf(k => SMALL_CARDS.has(k)), highEv = resaleOf(k => !SMALL_CARDS.has(k));
+  if (lowEv + highEv > target && lowEv > 0) {
+    const f = Math.max(0, (target - highEv) / lowEv);
+    for (const k of SMALL_CARDS) if (set.sell[k] !== undefined) set.sell[k] = Math.max(1, Math.floor(set.sell[k] * f));
+  }
   for (const c of set.cards) c.sell = set.sell[c.cls] ?? SELL_VALUE[c.cls];
-  set.resale = set.pack.slots.reduce((n, sl) => n + Object.entries(slotOdds(sl, pools, set.pack.fixed)).reduce((m, [k, p]) => m + p * set.sell[k], 0), 0);
-  if (set.resale > set.pack.price * MAX_RESALE) console.warn(`⚠️  ${set.name} : la revente d'un booster rapporte ${Math.round(set.resale)} pour un prix de ${set.pack.price}`);
+  set.resale = resaleOf(() => true);
+  if (set.resale > target + 1) console.warn(`⚠️  ${set.name} : la revente d'un booster rapporte ${Math.round(set.resale)} pour un prix de ${set.pack.price}`);
   set.rates = Object.entries(classChance)
     .sort(([a], [b]) => Object.keys(CLASS_LABEL).indexOf(a) - Object.keys(CLASS_LABEL).indexOf(b))
     .map(([cls, chance]) => ({ cls, label: CLASS_LABEL[cls], chance, count: pools[cls].length }));
