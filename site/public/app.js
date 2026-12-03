@@ -126,6 +126,7 @@ const ICONS = {
   shop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M5 8h14M10 3l-1 5M14 3l1 5"/></svg>',
   binder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="9" rx="1.5"/><rect x="3" y="15" width="7" height="6" rx="1.5"/><rect x="14" y="15" width="7" height="6" rx="1.5"/></svg>',
   admin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/></svg>',
+  mission: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>',
   trade: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h13l-4-4M17 17H4l4 4"/></svg>',
   board: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4zM17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/></svg>',
 };
@@ -157,9 +158,9 @@ function render() {
       </div>
     </header>
     <nav class="tabbar">
-      ${[['boutique', 'Boutique', 'shop'], ['classeur', 'Classeur', 'binder'], ['echanges', 'Échanges', 'trade'], ['classement', 'Classement', 'board'],
+      ${[['boutique', 'Boutique', 'shop'], ['classeur', 'Classeur', 'binder'], ['echanges', 'Échanges', 'trade'], ['missions', 'Missions', 'mission'], ['classement', 'Classement', 'board'],
         ...(state.me.isAdmin ? [['admin', 'Admin', 'admin']] : [])]
-        .map(([k, l, i]) => `<a href="#/${k}" class="tab ${r.split('/')[0] === k ? 'active' : ''}" style="text-decoration:none">${ICONS[i]}${l}${k === 'echanges' ? `<span class="tab-badge" id="trade-badge" ${state.me.tradesPending ? '' : 'hidden'}>${state.me.tradesPending || ''}</span>` : ''}</a>`).join('')}
+        .map(([k, l, i]) => `<a href="#/${k}" class="tab ${r.split('/')[0] === k ? 'active' : ''}" style="text-decoration:none">${ICONS[i]}${l}${k === 'echanges' ? `<span class="tab-badge" id="trade-badge" ${state.me.tradesPending ? '' : 'hidden'}>${state.me.tradesPending || ''}</span>` : ''}${k === 'missions' ? `<span class="tab-badge" id="mission-badge" ${state.claimable ? '' : 'hidden'}>${state.claimable || ''}</span>` : ''}</a>`).join('')}
     </nav>
     <main id="view"></main>`;
   setBalance('coins', state.me.coins);
@@ -167,7 +168,7 @@ function render() {
   const [page, arg] = r.split('/');
   if (page === 'profil') return viewProfile(Number(arg) || state.me.id);
   if (page === 'echange' && arg) return viewTradeBuilder(Number(arg));
-  ({ boutique: viewShop, classeur: viewBinder, echanges: viewTrades, classement: viewBoard, ...(state.me.isAdmin ? { admin: viewAdmin } : {}) }[page] || viewShop)();
+  ({ boutique: viewShop, classeur: viewBinder, echanges: viewTrades, missions: viewMissions, classement: viewBoard, ...(state.me.isAdmin ? { admin: viewAdmin } : {}) }[page] || viewShop)();
 }
 
 function renderLogin() {
@@ -191,7 +192,7 @@ function renderLogin() {
 async function viewShop() {
   const v = $('#view');
   v.innerHTML = `<h1>Boutique</h1><p class="sub">Choisis une extension et ouvre un booster avec tes Poképièces.</p>
-    <div id="free"></div><div id="daily"></div><div id="convert"></div>
+    <div id="theme"></div><div id="gold"></div><div id="free"></div><div id="daily"></div><div id="convert"></div>
     <div class="shop-tools">
       <input id="shop-search" type="search" placeholder="Chercher une extension…" value="${esc(state.shopSearch)}" aria-label="Chercher une extension">
       <div id="series" class="chips"></div>
@@ -206,6 +207,8 @@ async function viewShop() {
   renderDaily();
   renderConvert();
   renderSeries();
+  renderGold();
+  api('/api/theme').then(t => { state.theme = t; renderTheme(); }).catch(() => {});
   renderSets();
   $('#shop-search').addEventListener('input', e => { state.shopSearch = e.target.value; renderSeries(); renderSets(); });
   $('#feed').innerHTML = feed.length
@@ -221,6 +224,29 @@ function buyButton(s) {
   }
   return `<button class="btn btn-holo" data-action="open" data-set="${esc(s.id)}" data-price="${s.pack.price}">
     Ouvrir un booster<small>${coinIcon('pokepieces')}${fmt(s.pack.price)}</small></button>`;
+}
+
+// ---------- Booster du jour (un seul Pokémon, toutes extensions) ----------
+function renderTheme() {
+  const el = $('#theme'), t = state.theme;
+  if (!el || !t) return;
+  const h = Math.floor(t.resetIn / 3_600_000), m = Math.floor(t.resetIn / 60_000) % 60;
+  el.innerHTML = `<div class="theme-box">
+    <div class="theme-covers">${t.covers.map(src => `<img src="${esc(src)}/low.webp" alt="" loading="lazy">`).join('')}</div>
+    <div class="theme-text"><small>BOOSTER DU JOUR · GRATUIT</small><b>${esc(t.name)}</b>
+      <span>${t.size} cartes de ${esc(t.name)} prises dans toutes les extensions (${fmt(t.total)} possibles) · la dernière holo ou mieux</span></div>
+    ${state.me.themeAvailable ? '<button class="btn btn-gold" data-action="open-theme">Ouvrir</button>'
+      : `<button class="btn" disabled>Demain · ${h} h ${String(m).padStart(2, '0')}</button>`}
+  </div>`;
+}
+
+// ---------- Boosters dorés ----------
+function renderGold() {
+  const el = $('#gold');
+  if (!el) return;
+  const n = state.me.goldPacks || 0;
+  el.innerHTML = n ? `<div class="gold-box">✨ <span>Tu as <b>${n} booster${n > 1 ? 's' : ''} doré${n > 1 ? 's' : ''}</b> : dernière carte Ultra rare ou mieux garantie.
+    Touche <b>✨</b> sur l'extension de ton choix.</span></div>` : '';
 }
 
 // Bouton x10 : utilise d'abord les boosters gratuits, le reste est payé
@@ -251,7 +277,8 @@ function renderFree() {
   el.innerHTML = `<div class="free-box">
     <div class="free-ico">🎁</div>
     <div class="daily-text"><b>Boosters gratuits : ${n} / ${max}</b>
-      <span>${n >= max ? 'Stock plein, ouvre-les !' : `+1 dans ${mm}:${ss}`} · 1 toutes les 10 min</span></div>
+      <span>${n >= max ? 'Stock plein, ouvre-les !' : `+1 dans ${mm}:${ss}`} · 1 toutes les 10 min</span>
+      ${state.me.pityMax ? `<span class="pity">🎯 Hyper rare garantie dans <b>${fmt(state.me.pityMax - (state.me.pity || 0))}</b> booster${state.me.pityMax - (state.me.pity || 0) > 1 ? 's' : ''}</span>` : ''}</div>
     <div class="free-bar"><i style="width:${(n / max * 100).toFixed(1)}%"></i></div>
   </div>`;
 }
@@ -302,6 +329,7 @@ function renderSets() {
         <div class="buy">
           ${buyButton(s)}
           ${buy10Button(s)}
+          ${state.me.goldPacks > 0 ? `<button class="btn btn-gold btn-goldpack" data-action="open-gold" data-set="${esc(s.id)}" title="Ouvrir un booster doré">✨</button>` : ''}
           <button class="btn btn-rates" data-action="rates" data-set="${esc(s.id)}" title="Taux de cette extension">%</button>
           <button class="btn btn-cards" data-action="see-cards" data-set="${esc(s.id)}">🔍 Voir les ${fmt(s.total)} cartes</button>
         </div>
@@ -645,7 +673,7 @@ async function viewProfile(id) {
   let p;
   try { p = await api(`/api/profile?id=${id}`); } catch (e) { v.innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
   if (p.isMe) state.myShowcase = p.showcase.map(c => c.id);
-  state.profileCards = [...p.showcase, ...p.pulls].map(c => ({ ...c, mine: p.isMe }));
+  state.profileCards = [...p.showcase, ...p.wishlist.map(c => ({ ...c, wished: true })), ...p.pulls].map(c => ({ ...c, mine: p.isMe && !c.wished }));
   const since = new Date(p.createdAt).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
   v.innerHTML = `
     <section class="profile-head">
@@ -670,8 +698,68 @@ async function viewProfile(id) {
     <h2>⭐ ${p.isMe ? 'Ma vitrine' : 'Sa vitrine'} <small class="muted">${p.showcase.length}/6</small></h2>
     <div class="vitrine">${p.showcase.map(c => `<button data-action="zoom-profile" data-id="${esc(c.id)}">${cardHTML(c)}</button>`).join('')
       || `<p class="empty">${p.isMe ? 'Ta vitrine est vide. Ouvre une de tes cartes (classeur ou ouverture) et touche « ⭐ Mettre dans ma vitrine ».' : 'Vitrine vide pour l\'instant.'}</p>`}</div>
+    <h2>❤️ ${p.isMe ? 'Ma wishlist' : 'Sa wishlist'} <small class="muted">${p.wishlist.length}</small></h2>
+    <div class="grid">${p.wishlist.map(c => `<button data-action="zoom-profile" data-id="${esc(c.id)}">${cardHTML(c, { low: true })}</button>`).join('')
+      || `<p class="empty">${p.isMe ? 'Ouvre une carte et touche « ❤️ Ajouter à ma wishlist » pour la rechercher.' : 'Wishlist vide.'}</p>`}</div>
     <h2>✨ Derniers gros tirages</h2>
     <div class="grid">${p.pulls.map(c => `<button data-action="zoom-profile" data-id="${esc(c.id)}">${cardHTML(c, { low: true })}</button>`).join('') || '<p class="empty">Pas encore de grosse carte.</p>'}</div>`;
+}
+
+// ---------- Missions, succès, série de connexion ----------
+const rewardText = r => [r.pp ? `+${fmt(r.pp)} Poképièces` : '', r.free ? `+${r.free} 🎁` : '', r.gold ? `+${r.gold} ✨ doré${r.gold > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ');
+const dur = ms => { const h = Math.floor(ms / 3_600_000), d = Math.floor(h / 24); return d ? `${d} j ${h % 24} h` : `${h} h ${Math.floor(ms / 60_000) % 60} min`; };
+
+async function refreshMissions() {
+  try {
+    const m = await api('/api/missions');
+    state.missions = m;
+    state.claimable = m.claimable;
+    const b = $('#mission-badge');
+    if (b) { b.hidden = !m.claimable; b.textContent = m.claimable || ''; }
+    return m;
+  } catch { return null; }
+}
+
+async function viewMissions() {
+  const v = $('#view');
+  if (!state.missions) v.innerHTML = '<p class="empty">Chargement…</p>';
+  const m = await refreshMissions();
+  if (!m) return;
+  const mission = x => {
+    const done = x.progress >= x.goal;
+    return `<div class="mission ${x.claimed ? 'claimed' : done ? 'ready' : ''}">
+      <div class="m-main"><b>${esc(x.label)}</b>${x.desc ? `<small>${esc(x.desc)}</small>` : ''}
+        <div class="m-bar"><i style="width:${(x.progress / x.goal * 100).toFixed(0)}%"></i></div>
+        <small>${fmt(x.progress)} / ${fmt(x.goal)} · ${rewardText(x.reward)}</small></div>
+      ${x.claimed ? '<span class="m-done">✓</span>' : `<button class="btn ${done ? 'btn-gold' : ''}" data-action="claim" data-key="${x.key}" ${done ? '' : 'disabled'}>Récupérer</button>`}
+    </div>`;
+  };
+  const bonus = b => `<div class="mission bonus ${b.claimed ? 'claimed' : b.ready ? 'ready' : ''}">
+    <div class="m-main"><b>🎁 ${esc(b.label)}</b><small>${rewardText(b.reward)}</small></div>
+    ${b.claimed ? '<span class="m-done">✓</span>' : `<button class="btn ${b.ready ? 'btn-gold' : ''}" data-action="claim" data-key="${b.key}" ${b.ready ? '' : 'disabled'}>Récupérer</button>`}</div>`;
+  const st = m.streak;
+  const achDone = m.achievements.filter(a => a.claimed).length;
+  v.innerHTML = `<h1>Missions & succès</h1><p class="sub">Reviens chaque jour : série de connexion, missions et succès donnent des Poképièces, des boosters gratuits et des boosters dorés.</p>
+    <section class="streak">
+      <div class="streak-head"><b>🔥 Série de connexion</b><span>${st.canClaim ? `Jour ${st.next} à récupérer` : `Jour ${st.day} récupéré, reviens demain`}</span></div>
+      <div class="streak-days">${st.rewards.map((r, i) => {
+        const d = i + 1, got = st.canClaim ? d < st.next : d <= st.day, today = st.canClaim && d === st.next;
+        return `<div class="sd ${got ? 'got' : ''} ${today ? 'today' : ''} ${d === 7 ? 'gold' : ''}"><small>J${d}</small><b>${r.gold ? '✨' : `+${r.pp}`}</b><span>${r.gold ? `doré + ${r.pp}` : 'P'}</span></div>`;
+      }).join('')}</div>
+      ${st.canClaim ? `<button class="btn btn-gold" data-action="claim" data-key="streak">Récupérer le jour ${st.next}</button>` : ''}
+      <small class="muted">Un jour manqué, et la série repart au jour 1.</small>
+    </section>
+    <h2>📅 Missions du jour <small class="muted">· nouvelles dans ${dur(m.dailyResetIn)}</small></h2>
+    ${m.daily.map(mission).join('')}${bonus(m.dailyBonus)}
+    <h2>🗓️ Missions de la semaine <small class="muted">· nouvelles dans ${dur(m.weeklyResetIn)}</small></h2>
+    ${m.weekly.map(mission).join('')}${bonus(m.weeklyBonus)}
+    <h2>🏆 Succès <small class="muted">${achDone} / ${m.achievements.length}</small></h2>
+    <div class="achievements">${[...m.achievements].sort((a, b) => (a.claimed - b.claimed) || ((b.progress >= b.goal) - (a.progress >= a.goal))).map(mission).join('')}</div>`;
+}
+
+// ---------- Wishlist ----------
+async function loadMyWish() {
+  try { state.myWish = new Set((await api('/api/wishlist')).map(c => c.id)); } catch { state.myWish = new Set(); }
 }
 
 // ---------- Échanges ----------
@@ -722,7 +810,7 @@ async function viewTradeBuilder(otherId) {
   ]);
   if (other.isMe) { location.hash = '#/echanges'; return; }
   const owned = d => expandAll(d).filter(c => c.qty > 0);
-  const tb = state.tb = { other, give: [], want: [], pools: { give: owned(mine), want: owned(theirs) }, q: { give: '', want: '' }, dbl: { give: true, want: false } };
+  const tb = state.tb = { other, otherWish: new Set(other.wishlist.map(c => c.id)), give: [], want: [], pools: { give: owned(mine), want: owned(theirs) }, q: { give: '', want: '' }, dbl: { give: true, want: false } };
   v.innerHTML = `<h1>Échange avec ${esc(other.name)}</h1>
     <p class="sub">Choisis ce que tu donnes et ce que tu demandes. ${esc(other.name)} devra accepter.</p>
     <div class="tb">
@@ -745,13 +833,15 @@ async function viewTradeBuilder(otherId) {
   }
 }
 
+// Cartes voulues : dans « Tu donnes », celles de sa wishlist ; dans « Tu demandes », celles de la mienne
+const wished = (k, c) => (k === 'give' ? state.tb.otherWish : state.myWish)?.has(c.id) ? 1 : 0;
 function drawPool(k) {
   const tb = state.tb, q = norm(tb.q[k]).trim();
   const picked = id => tb[k].filter(x => x === id).length;
   const list = tb.pools[k].filter(c => (!tb.dbl[k] || c.qty > 1) && (!q || norm(c.name).includes(q)) && picked(c.id) < c.qty)
-    .sort((a, b) => rankOf(a) - rankOf(b)).slice(0, 60);
+    .sort((a, b) => (wished(k, b) - wished(k, a)) || (rankOf(a) - rankOf(b))).slice(0, 60);
   $(`#tb-pool-${k}`).innerHTML = list.map(c => `<button data-action="tb-add" data-k="${k}" data-id="${esc(c.id)}" title="${esc(c.name)} · ${esc(c.setName)}">
-    ${cardHTML(c, { low: true, qty: c.qty - picked(c.id) })}</button>`).join('')
+    ${cardHTML(c, { low: true, qty: c.qty - picked(c.id) })}${wished(k, c) ? '<span class="wish-badge">❤️</span>' : ''}</button>`).join('')
     || `<p class="empty">${tb.dbl[k] ? 'Aucun double. Décoche « doubles seulement ».' : 'Aucune carte.'}</p>`;
 }
 
@@ -782,18 +872,22 @@ async function viewBoard() {
 const ov = $('#opening');
 let opening = null;
 
-async function openPack(setId, free = false, count = 1) {
-  const set = state.sets.find(s => s.id === setId);
+async function openPack(setId, free = false, count = 1, extra = {}) {
+  const theme = setId === '__theme';
+  const set = theme ? { id: '__theme', name: `Booster ${state.theme?.name || 'du jour'}`, logo: null, pack: { size: 5, price: 0 } }
+    : state.sets.find(s => s.id === setId);
   const pack = set.pack;
   let result;
-  try { result = await api('/api/open', { setId, free, count }); }
+  try { result = await api('/api/open', theme ? { theme: true } : { setId, free, count, ...extra }); }
   catch (e) { return toast(e.message, true); }
   setBalance('pokepieces', result.pokepieces);
   syncFree(result);
+  for (const k of ['goldPacks', 'pity', 'themeAvailable']) if (result[k] !== undefined) state.me[k] = result[k];
+  renderGold(); renderTheme(); refreshMissions();
   const multi = count > 1;
   for (const c of result.packs.flat()) c.mine = true; // cartes que je viens d'obtenir (vitrine possible)
   opening = { set, pack, packs: result.packs, cards: multi ? result.packs.flat() : result.cards, i: 0, revealed: false, setId, multi,
-              freeUsed: result.freeUsed, paid: result.paid };
+              freeUsed: result.freeUsed, paid: result.paid, special: theme ? 'theme' : extra.gold ? 'gold' : null };
 
   ov.hidden = false;
   ov.className = 'opening';
@@ -912,6 +1006,12 @@ function showMulti() {
 
 // Boutons sous le récap : rouvrir (x1 ou x10) en utilisant d'abord les boosters gratuits
 function renderAgain() {
+  if (opening.special) {
+    const again = opening.special === 'gold' && state.me.goldPacks > 0;
+    $('.opening-actions', ov).innerHTML = `${again ? `<button class="btn btn-gold" data-action="again-gold">Rouvrir un doré · ✨ ${state.me.goldPacks}</button>` : ''}
+      <button class="btn" data-action="close-opening">Fermer</button>`;
+    return;
+  }
   const price = opening.pack.price, free = state.me.freePacks || 0;
   const n = opening.multi ? 10 : 1;
   const toPay = Math.max(0, n - free) * price;
@@ -965,6 +1065,11 @@ function showZoom(c) {
     <div class="zoom-info"><h3>${esc(c.name)}</h3><span class="tier-tag tier-${c.tier}">${esc(c.rarity || TIER[c.tier])}</span>
     <p>${c.setName ? `${esc(c.setName)} · ` : ''}n°${esc(c.number)}${c.qty ? ` · ${c.qty} exemplaire${c.qty > 1 ? 's' : ''}` : c.qty === 0 ? ' · pas encore obtenue' : ''}</p>
     <p class="small">Touche la carte pour voir ses chances au dos</p>
+    <div class="zoom-actions">
+      <button class="btn" data-action="wish-toggle" data-id="${esc(c.id)}">${state.myWish?.has(c.id) ? '💔 Retirer de ma wishlist' : '❤️ Ajouter à ma wishlist'}</button>
+      <button class="btn" data-action="who-has" data-id="${esc(c.id)}">👥 Qui l'a ?</button>
+    </div>
+    <div id="who-has"></div>
     ${!state.collUser && (c.qty > 0 || c.mine) ? `<button class="btn vitrine-btn" data-action="showcase-toggle" data-id="${esc(c.id)}">${state.myShowcase?.includes(c.id) ? '✕ Retirer de ma vitrine' : '⭐ Mettre dans ma vitrine'}</button>` : ''}
     </div></div>`;
 }
@@ -1004,6 +1109,41 @@ document.addEventListener('click', async e => {
   if (a === 'close-zoom') { zoom.hidden = true; return; }
   if (a === 'flip-card') { el.classList.toggle('flipped'); return; }
   if (a === 'zoom-card') return showZoom(opening.cards.find(c => c.id === el.dataset.id));
+  if (a === 'open-theme') return openPack('__theme');
+  if (a === 'open-gold') return openPack(el.dataset.set, false, 1, { gold: true });
+  if (a === 'again-gold') { ov.classList.remove('recap-mode'); return openPack(opening.setId, false, 1, { gold: true }); }
+  if (a === 'claim') {
+    el.disabled = true;
+    try {
+      const r = await api('/api/missions/claim', { key: el.dataset.key });
+      toast(`🎉 ${rewardText(r.reward)}`);
+      setBalance('pokepieces', r.pokepieces); syncFree(r);
+      state.me.goldPacks = r.goldPacks;
+      viewMissions();
+    } catch (err) { toast(err.message, true); el.disabled = false; }
+    return;
+  }
+  if (a === 'wish-toggle') {
+    const on = !state.myWish?.has(el.dataset.id);
+    try {
+      const r = await api('/api/wishlist', { cardId: el.dataset.id, on });
+      state.myWish = new Set(r.wishlist);
+      el.textContent = on ? '💔 Retirer de ma wishlist' : '❤️ Ajouter à ma wishlist';
+      toast(on ? '❤️ Ajoutée à ta wishlist' : 'Retirée de ta wishlist');
+      refreshMissions();
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
+  if (a === 'who-has') {
+    const box = $('#who-has');
+    box.innerHTML = '<p class="small">Recherche…</p>';
+    const owners = await api(`/api/card/owners?id=${encodeURIComponent(el.dataset.id)}`).catch(() => []);
+    box.innerHTML = owners.length ? `<div class="who">${owners.map(o => `<div class="who-row">${avatarHTML(o)}
+        <a class="plink" href="#/profil/${o.id}" data-action="close-zoom">${esc(o.name)}</a><span>×${o.qty}${o.qty > 1 ? ' · double' : ''}</span>
+        <a class="chip" href="#/echange/${o.id}" data-action="close-zoom">⇄ Échanger</a></div>`).join('')}</div>`
+      : '<p class="small">Personne d\'autre ne l\'a pour l\'instant.</p>';
+    return;
+  }
   if (a === 'view-collection') { state.collUser = { id: Number(el.dataset.user), name: el.dataset.name }; if (state.collUser.id === state.me.id) state.collUser = null; state.binderSet = null; location.hash = '#/classeur'; if (route() === 'classeur') viewBinder(); return; }
   if (a === 'my-collection') { state.collUser = null; state.binderSet = null; return viewBinder(); }
   if (a === 'copy-link') { navigator.clipboard?.writeText(location.href).then(() => toast('Lien copié')); return; }
@@ -1145,6 +1285,8 @@ document.addEventListener('visibilitychange', refreshCasino);
     state.shown = { coins: state.me.coins, pokepieces: state.me.pokepieces };
     syncFree(state.me);
     loadMyShowcase();
+    loadMyWish();
+    refreshMissions();
     if (location.search) history.replaceState(null, '', '/' + location.hash);
     listen();
   } catch { state.me = null; }

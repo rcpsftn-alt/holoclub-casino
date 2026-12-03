@@ -620,3 +620,68 @@ a.avatar-btn { display: inline-flex; }
 .tb-msg input { padding: 11px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg2); color: var(--text); font: inherit; }
 .tb-send { display: flex; gap: 8px; }
 .tb-send .btn { text-decoration: none; }
+
+/* ---------- Booster du jour, booster doré, pity ---------- */
+.theme-box {
+  display: flex; align-items: center; gap: 16px; padding: 14px 16px; margin-bottom: 8px; border-radius: var(--radius);
+  background: linear-gradient(120deg, #4a2a12, #2a1f5c); border: 1px solid #ffd25e66; overflow: hidden;
+}
+.theme-covers { display: flex; flex: none; }
+.theme-covers img { width: 54px; border-radius: 5px; box-shadow: 0 6px 18px #0008; }
+.theme-covers img + img { margin-left: -26px; transform: rotate(6deg); }
+.theme-covers img:first-child { transform: rotate(-6deg); }
+.theme-text { flex: 1; min-width: 0; }
+.theme-text small { display: block; font-size: 11px; letter-spacing: .12em; color: #ffd25e; font-weight: 800; }
+.theme-text b { display: block; font-size: 22px; }
+.theme-text span { color: var(--muted); font-size: 13px; }
+@media (max-width: 520px) { .theme-box { flex-wrap: wrap; } .theme-box .btn { width: 100%; } }
+.gold-box { display: flex; gap: 10px; align-items: center; padding: 12px 16px; margin-bottom: 8px; border-radius: var(--radius);
+  background: linear-gradient(120deg, #ffd25e33, #ff8fd022); border: 1px solid #ffd25e88; font-size: 14px; }
+.btn-goldpack { min-width: 46px; font-size: 18px; }
+.buy { grid-template-columns: 1fr auto auto auto; }
+.pity { display: block; margin-top: 2px; }
+
+/* ---------- Missions ---------- */
+.streak { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 14px; margin-bottom: 8px; }
+.streak-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.streak-head span { color: var(--muted); font-size: 14px; }
+.streak-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-bottom: 12px; }
+.sd { display: flex; flex-direction: column; align-items: center; padding: 8px 2px; border-radius: 12px; background: #ffffff08; border: 1px solid #ffffff12; text-align: center; }
+.sd small { color: var(--muted); font-size: 11px; }
+.sd b { font-size: 16px; }
+.sd span { color: var(--muted); font-size: 10px; }
+.sd.got { background: #3ddc8422; border-color: #3ddc8466; }
+.sd.today { border-color: #ffd25e; box-shadow: 0 0 0 2px #ffd25e55; }
+.sd.gold b { color: #ffd25e; }
+.streak .btn { width: 100%; margin-bottom: 8px; }
+.mission { display: flex; align-items: center; gap: 12px; padding: 12px 14px; margin-bottom: 8px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); }
+.mission.ready { border-color: #ffd25e88; }
+.mission.claimed { opacity: .55; }
+.mission.bonus { background: linear-gradient(120deg, #2b2360, #1a2450); }
+.m-main { flex: 1; min-width: 0; }
+.m-main b { display: block; }
+.m-main small { color: var(--muted); font-size: 12px; display: block; }
+.m-bar { height: 6px; border-radius: 6px; background: #ffffff12; overflow: hidden; margin: 6px 0 4px; }
+.m-bar i { display: block; height: 100%; background: var(--holo); }
+.m-done { color: #3ddc84; font-size: 22px; font-weight: 900; padding: 0 8px; }
+.achievements { display: grid; gap: 0 10px; }
+@media (min-width: 900px) { .achievements { grid-template-columns: 1fr 1fr; } }
+
+/* ---------- Wishlist, « qui l'a ? » ---------- */
+.zoom-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 10px; }
+.zoom-actions .btn { font-size: 13px; padding: 8px 12px; }
+.who { display: grid; gap: 6px; margin-top: 10px; text-align: left; max-height: 220px; overflow-y: auto; }
+.who-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 10px; background: #ffffff0a; font-size: 14px; }
+.who-row .avatar { width: 26px; height: 26px; }
+.who-row > span { color: var(--muted); margin-left: auto; font-size: 12px; }
+.who-row .chip { text-decoration: none; padding: 4px 10px; font-size: 12px; }
+.tb-pool button { position: relative; }
+.wish-badge { position: absolute; top: 2px; left: 2px; font-size: 12px; filter: drop-shadow(0 1px 2px #000); }
+.zoom-inner { max-height: 96vh; overflow-y: auto; }
+.daily-text .pity b { display: inline; }
+@media (min-width: 800px) and (max-width: 1180px) {
+  .tab { padding: 8px 9px; font-size: 13px; gap: 5px; }
+  .tab svg { display: none; }
+  .logo span { display: none; }
+}
+@media (min-width: 800px) and (max-width: 920px) { .balances .coins.cc { display: none; } }

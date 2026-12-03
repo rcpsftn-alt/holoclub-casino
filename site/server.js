@@ -13,8 +13,13 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   START_COINS, DAILY_COINS, START_POKE, DAILY_POKE, DAILY_COOLDOWN_MS, CONVERT_RATE, CONVERT_MIN,
   FREE_PACK_EVERY_MS, FREE_PACK_MAX, FREE_PACK_START,
-  SELL_VALUE, TIER_LABEL, CLASS_LABEL, CLASS_TIER, classFromRarity, packFor, drawPack, packStats,
+  SELL_VALUE, TIER_LABEL, CLASS_LABEL, CLASS_TIER, classFromRarity, packFor, drawPack, packStats, slotOdds,
 } from './economy.js';
+import {
+  PITY_MAX, PITY_CLASSES, PITY_RESET, GOLD_LAST_SLOT, GOLD_FALLBACK, STREAK_REWARDS,
+  DAILY_MISSIONS, DAILY_BONUS, WEEKLY_MISSIONS, WEEKLY_BONUS, ACHIEVEMENTS,
+  THEME_SLOTS, THEME_MIN_CARDS, THEME_POKEMON,
+} from './progression.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 for (const envFile of [path.join(ROOT, '.env'), path.join(ROOT, '..', '.env')]) {
@@ -77,6 +82,21 @@ for (const set of catalog.sets) {
     .map(([cls, chance]) => ({ cls, label: CLASS_LABEL[cls], chance, count: pools[cls].length }));
 }
 console.log(`Catalogue : ${SET.size} extensions, ${CARD.size} cartes`);
+
+// Booster du jour : pour chaque Pokémon de la liste, toutes ses cartes (toutes extensions confondues)
+const fold = t => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const THEMES = [...new Set(THEME_POKEMON)].map(name => {
+  const n = fold(name);
+  const cards = [...CARD.values()].filter(c => {
+    if (c.noImage) return false;
+    const f = fold(c.name);
+    return f.startsWith(n) && !/[a-z0-9]/.test(f.charAt(n.length)); // « Mew » ne prend pas « Mewtwo »
+  });
+  const pools = {};
+  for (const c of cards) (pools[c.cls] ||= []).push(c);
+  return { name, cards, pools, slots: THEME_SLOTS, size: THEME_SLOTS.length };
+}).filter(t => t.cards.length >= THEME_MIN_CARDS);
+console.log(`Booster du jour : ${THEMES.length} Pokémon possibles`);
 
 // ---------- Base de données ----------
 fs.mkdirSync(path.join(ROOT, 'data'), { recursive: true });
@@ -154,6 +174,19 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS trades_to ON trades(to_user, status);
   CREATE INDEX IF NOT EXISTS trades_from ON trades(from_user, status);
+  CREATE TABLE IF NOT EXISTS claims (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    key TEXT NOT NULL,
+    period TEXT NOT NULL,     -- jour (AAAA-MM-JJ), semaine (W + lundi) ou « always » pour les succès
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, key, period)
+  );
+  CREATE TABLE IF NOT EXISTS wishlist (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    card_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, card_id)
+  );
   CREATE TABLE IF NOT EXISTS admin_log (
     id INTEGER PRIMARY KEY,
     admin_id INTEGER NOT NULL REFERENCES users(id),
@@ -180,6 +213,10 @@ db.exec(`
     db.exec(`INSERT INTO opens (user_id, set_id, count, free_used, paid_pp, cards, created_at)
              SELECT user_id, substr(reason, 9), 1, 0, -delta, NULL, created_at FROM ledger
              WHERE currency = 'pp' AND reason LIKE 'booster:%' ORDER BY id`);
+  }
+  for (const [col, ddl] of [['pity', 'INTEGER NOT NULL DEFAULT 0'], ['gold_packs', 'INTEGER NOT NULL DEFAULT 0'],
+    ['theme_last', "TEXT NOT NULL DEFAULT ''"], ['streak_day', 'INTEGER NOT NULL DEFAULT 0'], ['streak_last', "TEXT NOT NULL DEFAULT ''"]]) {
+    if (!has('users', col)) db.exec(`ALTER TABLE users ADD COLUMN ${col} ${ddl}`);
   }
   if (!has('users', 'free_packs')) {
     db.exec(`ALTER TABLE users ADD COLUMN free_packs INTEGER NOT NULL DEFAULT 0;
@@ -230,6 +267,22 @@ const q = {
                               (SELECT COALESCE(SUM(qty), 0) FROM owned WHERE user_id = ?) AS total_cards,
                               (SELECT COALESCE(SUM(count), 0) FROM opens WHERE user_id = ?) AS packs,
                               (SELECT COUNT(*) FROM trades WHERE status = 'accepted' AND (from_user = ? OR to_user = ?)) AS trades`),
+  setPity: db.prepare('UPDATE users SET pity = ? WHERE id = ?'),
+  addGold: db.prepare('UPDATE users SET gold_packs = gold_packs + ? WHERE id = ? AND gold_packs + ? >= 0'),
+  setThemeLast: db.prepare('UPDATE users SET theme_last = ? WHERE id = ?'),
+  setStreak: db.prepare('UPDATE users SET streak_day = ?, streak_last = ? WHERE id = ?'),
+  claimed: db.prepare('SELECT key FROM claims WHERE user_id = ? AND period = ?'),
+  insertClaim: db.prepare('INSERT INTO claims (user_id, key, period, created_at) VALUES (?, ?, ?, ?)'),
+  wishOf: db.prepare('SELECT card_id, created_at FROM wishlist WHERE user_id = ? ORDER BY created_at DESC'),
+  wishAdd: db.prepare('INSERT OR IGNORE INTO wishlist (user_id, card_id, created_at) VALUES (?, ?, ?)'),
+  wishDel: db.prepare('DELETE FROM wishlist WHERE user_id = ? AND card_id = ?'),
+  wishSince: db.prepare('SELECT COUNT(*) AS n FROM wishlist WHERE user_id = ? AND created_at >= ?'),
+  owners: db.prepare(`SELECT u.id, u.name, u.avatar, o.qty FROM owned o JOIN users u ON u.id = o.user_id
+                      WHERE o.card_id = ? AND o.user_id != ? ORDER BY o.qty DESC, u.name LIMIT 30`),
+  opensSince: db.prepare('SELECT count, cards FROM opens WHERE user_id = ? AND created_at >= ?'),
+  tradesDoneSince: db.prepare(`SELECT COUNT(*) AS n FROM trades WHERE status = 'accepted' AND updated_at >= ? AND (from_user = ? OR to_user = ?)`),
+  tradesProposedSince: db.prepare('SELECT COUNT(*) AS n FROM trades WHERE from_user = ? AND created_at >= ?'),
+  pullsOf: db.prepare('SELECT card_id FROM pulls WHERE user_id = ?'),
   userPulls: db.prepare('SELECT card_id, created_at FROM pulls WHERE user_id = ? ORDER BY id DESC LIMIT 12'),
   insertOpen: db.prepare('INSERT INTO opens (user_id, set_id, count, free_used, paid_pp, cards, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
   opens: db.prepare(`SELECT o.*, u.name, u.avatar FROM opens o JOIN users u ON u.id = o.user_id
@@ -300,6 +353,7 @@ function publicUser(u) {
     id: u.id,
     discordId: u.discord_id,
     tradesPending: q.pendingIn.get(u.id).n,
+    goldPacks: u.gold_packs, pity: u.pity, pityMax: PITY_MAX, themeAvailable: u.theme_last !== dayKey(),
     ...(ADMINS.has(u.discord_id) ? { isAdmin: true } : {}),
     coins: u.coins,
     pokepieces: u.pokepieces,
@@ -455,6 +509,174 @@ function currentUser(req) {
   if (!token) return null;
   const s = q.session.get(token, Date.now());
   return s ? q.userById.get(s.user_id) : null;
+}
+
+// ---------- Jours et semaines, heure de Paris ----------
+const dayFmt = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Paris' });
+const hourFmt = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', hourCycle: 'h23' });
+const dayKey = (t = Date.now()) => dayFmt.format(t);
+const addDays = (key, n) => new Date(Date.parse(`${key}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+function parisMidnight(key) {
+  for (const off of ['+01:00', '+02:00']) { const t = Date.parse(`${key}T00:00:00${off}`); if (hourFmt.format(t).startsWith('00') && dayKey(t) === key) return t; }
+  return Date.parse(`${key}T00:00:00+01:00`);
+}
+const weekStartKey = (key = dayKey()) => addDays(key, -((new Date(`${key}T12:00:00Z`).getUTCDay() + 6) % 7));
+
+// Booster du jour : un Pokémon différent chaque jour (même pour tout le monde)
+function themeOfDay(key = dayKey()) {
+  const n = Math.floor(Date.parse(`${key}T12:00:00Z`) / 86_400_000);
+  return THEMES[(n * 7919) % THEMES.length];
+}
+
+// ---------- Récompenses ----------
+function grant(userId, reward, reason) {
+  if (reward.pp) changeCoins(userId, reward.pp, reason, 'pp');
+  if (reward.free) {
+    const fp = freePacksOf(q.userById.get(userId));
+    const count = Math.min(999, fp.freePacks + reward.free);
+    q.setFreePacks.run(count, count >= FREE_PACK_MAX ? Date.now() : fp.freeAt, userId);
+  }
+  if (reward.gold) q.addGold.run(reward.gold, userId, reward.gold);
+}
+
+// Tire un booster en remplaçant la dernière carte (booster doré, pity)
+function pickFrom(pools, order) {
+  const k = order.find(c => pools[c]?.length);
+  const pool = pools[k];
+  return pool[crypto.randomInt(pool.length)];
+}
+function pickWeighted(pools, weights, fallback) {
+  const odds = slotOdds(weights, pools);
+  const k0 = Object.keys(odds)[0];
+  if (!Object.keys(weights).includes(k0)) return pickFrom(pools, fallback); // aucune classe voulue dans l'extension
+  let r = crypto.randomInt(1_000_000) / 1_000_000;
+  for (const [k, p] of Object.entries(odds)) { if (r < p) return pools[k][crypto.randomInt(pools[k].length)]; r -= p; }
+  return pickFrom(pools, fallback);
+}
+
+// ---------- Missions et succès : progression calculée à partir de l'historique ----------
+function periodStats(userId, since) {
+  let packs = 0, holo = 0, ultra = 0;
+  for (const o of q.opensSince.all(userId, since)) {
+    packs += o.count;
+    for (const id of o.cards ? JSON.parse(o.cards).flat() : []) {
+      const t = CARD.get(id)?.tier;
+      if (t === 'H' || t === 'X') holo++;
+      if (t === 'X') ultra++;
+    }
+  }
+  return {
+    packs, holo, ultra,
+    trades: q.tradesDoneSince.get(since, userId, userId).n,
+    social: q.wishSince.get(userId, since).n + q.tradesProposedSince.get(userId, since).n,
+  };
+}
+
+function allTimeStats(userId) {
+  const st = q.profileStats.get(userId, userId, userId, userId, userId);
+  const pulled = new Set(q.pullsOf.all(userId).map(r => CARD.get(r.card_id)?.cls));
+  const owned = new Set(q.ownedAll.all(userId).map(r => r.card_id));
+  const sets = catalog.sets.filter(s => s.cards.every(c => owned.has(c.id))).length;
+  return {
+    packs: st.packs, distinct: st.distinct_cards, trades: st.trades, sets,
+    ultra: pulled.size ? 1 : 0, sir: pulled.has('SIR') ? 1 : 0, hr: pulled.has('HR') ? 1 : 0, rgb: pulled.has('RGB') ? 1 : 0,
+    showcase: showcaseOf(userId).length, wishlist: q.wishOf.all(userId).length,
+  };
+}
+
+function streakState(u, today = dayKey()) {
+  const canClaim = u.streak_last !== today;
+  const continues = u.streak_last === addDays(today, -1);
+  const next = canClaim ? (continues ? (u.streak_day % 7) + 1 : 1) : u.streak_day;
+  return { day: canClaim && !continues ? 0 : u.streak_day, next, canClaim, rewards: STREAK_REWARDS };
+}
+
+function missionsOf(u) {
+  const today = dayKey(), week = `W${weekStartKey(today)}`;
+  const dStats = periodStats(u.id, parisMidnight(today));
+  const wStats = periodStats(u.id, parisMidnight(weekStartKey(today)));
+  const aStats = allTimeStats(u.id);
+  const doneD = new Set(q.claimed.all(u.id, today).map(r => r.key));
+  const doneW = new Set(q.claimed.all(u.id, week).map(r => r.key));
+  const doneA = new Set(q.claimed.all(u.id, 'always').map(r => r.key));
+  const list = (defs, stats, done) => defs.map(m => ({ ...m, progress: Math.min(stats[m.metric] || 0, m.goal), claimed: done.has(m.key) }));
+  const daily = list(DAILY_MISSIONS, dStats, doneD), weekly = list(WEEKLY_MISSIONS, wStats, doneW);
+  const bonus = (b, arr, done) => ({ ...b, ready: arr.every(m => m.claimed), claimed: done.has(b.key) });
+  const nextDay = parisMidnight(addDays(today, 1)), nextWeek = parisMidnight(addDays(weekStartKey(today), 7));
+  const out = {
+    streak: streakState(u, today),
+    daily, dailyBonus: bonus(DAILY_BONUS, daily, doneD), dailyResetIn: nextDay - Date.now(),
+    weekly, weeklyBonus: bonus(WEEKLY_BONUS, weekly, doneW), weeklyResetIn: nextWeek - Date.now(),
+    achievements: list(ACHIEVEMENTS, aStats, doneA),
+  };
+  const ready = m => !m.claimed && (m.goal ? m.progress >= m.goal : m.ready);
+  out.claimable = [...daily, out.dailyBonus, ...weekly, out.weeklyBonus, ...out.achievements].filter(ready).length + (out.streak.canClaim ? 1 : 0);
+  return out;
+}
+
+// ---------- Ouvertures : tirage + pity + ajout des cartes (à appeler dans une transaction) ----------
+// lastSlot : poids de la dernière carte (booster doré) ; le pity force une hyper rare au PITY_MAX-ième booster
+function drawAndGive(userId, set, count, lastSlot = null) {
+  const pools = POOLS.get(set.id);
+  const before = new Set(q.ownedAll.all(userId).map(r => r.card_id));
+  let pity = q.userById.get(userId).pity;
+  const packs = [];
+  for (let i = 0; i < count; i++) {
+    const cards = drawPack(set.pack, pools); // dans l'ordre : le hit sort en dernier
+    if (lastSlot) cards[cards.length - 1] = pickWeighted(pools, lastSlot, GOLD_FALLBACK);
+    if (pity + 1 >= PITY_MAX && !cards.some(c => PITY_RESET.has(c.cls))) cards[cards.length - 1] = pickFrom(pools, PITY_CLASSES);
+    pity = cards.some(c => PITY_RESET.has(c.cls)) || pity + 1 >= PITY_MAX ? 0 : pity + 1;
+    const out = [];
+    for (const c of cards) {
+      q.addCard.run(userId, c.id);
+      if (c.tier === 'X') q.insertPull.run(userId, c.id, Date.now());
+      out.push(cardOut(c, { isNew: !before.has(c.id) }));
+      before.add(c.id);
+    }
+    packs.push(out);
+  }
+  q.setPity.run(pity, userId);
+  return packs;
+}
+
+function finishOpen(u, res, result) {
+  notify(u.id);
+  announce(u, result.packs.flat());
+  send(res, 200, result);
+}
+
+// Booster doré : 1 booster de l'extension choisie, dernière carte Ultra rare ou mieux
+function openGold(u, set, res) {
+  const result = tx(() => {
+    if (q.addGold.run(-1, u.id, -1).changes !== 1) throw new HttpError(400, 'Tu n\'as pas de booster doré');
+    const packs = drawAndGive(u.id, set, 1, GOLD_LAST_SLOT);
+    q.insertOpen.run(u.id, set.id, 1, 0, 0, JSON.stringify(packs.map(p => p.map(c => c.id))), Date.now());
+    const after = q.userById.get(u.id);
+    return { packs, cards: packs[0], gold: true, pokepieces: after.pokepieces, ...freePacksOf(after), ...publicUser(after) };
+  });
+  finishOpen(u, res, result);
+}
+
+// Booster du jour : 5 cartes d'un seul Pokémon, toutes extensions, gratuit une fois par jour
+function openTheme(u, res) {
+  const t = themeOfDay(), today = dayKey();
+  const result = tx(() => {
+    if (q.userById.get(u.id).theme_last === today) throw new HttpError(400, 'Tu as déjà ouvert le booster du jour, reviens demain !');
+    q.setThemeLast.run(today, u.id);
+    const before = new Set(q.ownedAll.all(u.id).map(r => r.card_id));
+    const cards = t.slots.map(slot => pickWeighted(t.pools, slot, ['RH', 'H1', 'UR', 'IR', 'R', 'U', 'C', 'PIKA', 'SIR', 'HR', 'SH']));
+    const out = cards.map(c => {
+      q.addCard.run(u.id, c.id);
+      if (c.tier === 'X') q.insertPull.run(u.id, c.id, Date.now());
+      const o = cardOut(c, { isNew: !before.has(c.id) });
+      before.add(c.id);
+      return o;
+    });
+    q.insertOpen.run(u.id, `theme:${t.name}`, 1, 1, 0, JSON.stringify([out.map(c => c.id)]), Date.now());
+    const after = q.userById.get(u.id);
+    return { packs: [out], cards: out, theme: t.name, pokepieces: after.pokepieces, ...freePacksOf(after), ...publicUser(after) };
+  });
+  finishOpen(u, res, result);
 }
 
 // Collection de quelqu'un d'autre (?user=id) en lecture seule, sinon la sienne
@@ -658,8 +880,10 @@ const routes = {
   'POST /api/open': async (req, res) => {
     const u = requireUser(req);
     const body = await readJson(req);
+    if (body.theme) return openTheme(u, res);
     const set = SET.get(body.setId);
     if (!set) throw new HttpError(400, 'Extension inconnue');
+    if (body.gold) return openGold(u, set, res);
 
     // count = 1 ou 10. Avec free, on utilise d'abord les boosters gratuits, le reste est payé en Poképièces.
     const count = body.count === 10 ? 10 : 1;
@@ -679,18 +903,7 @@ const routes = {
         }
         changeCoins(u.id, -paid * set.pack.price, `booster:${set.id}${paid > 1 ? ` x${paid}` : ''}`, 'pp');
       }
-      const before = new Set(q.ownedAll.all(u.id).map(r => r.card_id));
-      const packs = [];
-      for (let i = 0; i < count; i++) {
-        const out = [];
-        for (const c of drawPack(set.pack, POOLS.get(set.id))) { // dans l'ordre : le hit sort en dernier
-          q.addCard.run(u.id, c.id);
-          if (c.tier === 'X') q.insertPull.run(u.id, c.id, Date.now());
-          out.push(cardOut(c, { isNew: !before.has(c.id) }));
-          before.add(c.id);
-        }
-        packs.push(out);
-      }
+      const packs = drawAndGive(u.id, set, count);
       q.insertOpen.run(u.id, set.id, count, freeUsed, paid * set.pack.price, JSON.stringify(packs.map(p => p.map(c => c.id))), Date.now());
       const after = q.userById.get(u.id);
       return { packs, cards: packs[0], freeUsed, paid, pokepieces: after.pokepieces, ...freePacksOf(after) };
@@ -698,6 +911,81 @@ const routes = {
     notify(u.id);
     announce(u, result.packs.flat());
     send(res, 200, result);
+  },
+
+  // Booster du jour (un seul Pokémon, toutes extensions) : infos pour la boutique
+  'GET /api/theme': (req, res) => {
+    const u = requireUser(req);
+    const t = themeOfDay();
+    const best = [...t.cards].sort((a, b) => PITY_CLASSES.indexOf(a.cls) - PITY_CLASSES.indexOf(b.cls)).filter(c => PITY_CLASSES.indexOf(c.cls) >= 0);
+    send(res, 200, {
+      name: t.name, total: t.cards.length, size: t.size, available: u.theme_last !== dayKey(),
+      covers: (best.length ? best : t.cards).slice(0, 3).map(c => c.image), resetIn: parisMidnight(addDays(dayKey(), 1)) - Date.now(),
+    });
+  },
+
+  // --- Missions, succès, série de connexion ---
+  'GET /api/missions': (req, res) => {
+    const u = requireUser(req);
+    send(res, 200, missionsOf(u));
+  },
+
+  'POST /api/missions/claim': async (req, res) => {
+    const u = requireUser(req);
+    const { key } = await readJson(req);
+    const today = dayKey(), week = `W${weekStartKey(today)}`;
+    const reward = tx(() => {
+      const fresh = q.userById.get(u.id);
+      const m = missionsOf(fresh);
+      if (key === 'streak') {
+        if (!m.streak.canClaim) throw new HttpError(400, 'Série déjà récupérée aujourd\'hui');
+        const r = STREAK_REWARDS[m.streak.next - 1];
+        q.setStreak.run(m.streak.next, today, u.id);
+        grant(u.id, r, `serie:jour${m.streak.next}`);
+        return { ...r, day: m.streak.next };
+      }
+      const all = [
+        ...m.daily.map(x => [x, today]), [m.dailyBonus, today], ...m.weekly.map(x => [x, week]), [m.weeklyBonus, week],
+        ...m.achievements.map(x => [x, 'always']),
+      ];
+      const found = all.find(([x]) => x.key === key);
+      if (!found) throw new HttpError(404, 'Mission inconnue');
+      const [x, period] = found;
+      if (x.claimed) throw new HttpError(400, 'Déjà récupérée');
+      if (x.goal ? x.progress < x.goal : !x.ready) throw new HttpError(400, 'Pas encore terminée');
+      q.insertClaim.run(u.id, key, period, Date.now());
+      grant(u.id, x.reward, `mission:${key}`);
+      return x.reward;
+    });
+    notify(u.id);
+    send(res, 200, { reward, ...publicUser(q.userById.get(u.id)), missions: missionsOf(q.userById.get(u.id)) });
+  },
+
+  // --- Wishlist ---
+  'POST /api/wishlist': async (req, res) => {
+    const u = requireUser(req);
+    const { cardId, on } = await readJson(req);
+    if (!CARD.has(cardId)) throw new HttpError(400, 'Carte inconnue');
+    if (on) q.wishAdd.run(u.id, cardId, Date.now()); else q.wishDel.run(u.id, cardId);
+    send(res, 200, { wishlist: q.wishOf.all(u.id).map(r => r.card_id) });
+  },
+
+  // Wishlist d'un joueur, avec pour chaque carte qui l'a en double
+  'GET /api/wishlist': (req, res, url) => {
+    const u = targetUser(req, url);
+    send(res, 200, q.wishOf.all(u.id).filter(r => CARD.has(r.card_id)).map(r => {
+      const owners = q.owners.all(r.card_id, u.id);
+      return { ...cardOut(CARD.get(r.card_id)), have: (q.ownedOne.get(u.id, r.card_id)?.qty || 0),
+        doubles: owners.filter(o => o.qty > 1).length, owners: owners.slice(0, 5) };
+    }));
+  },
+
+  // Qui possède une carte (pour proposer un échange)
+  'GET /api/card/owners': (req, res, url) => {
+    const u = requireUser(req);
+    const id = url.searchParams.get('id');
+    if (!CARD.has(id)) throw new HttpError(400, 'Carte inconnue');
+    send(res, 200, q.owners.all(id, u.id));
   },
 
   // Progression extension par extension, détaillée par rareté (vue « Extensions » du classeur)
@@ -826,6 +1114,7 @@ const routes = {
       distinctCards: st.distinct_cards, totalCards: st.total_cards, packs: st.packs, trades: st.trades,
       completion: st.distinct_cards / total, catalogSize: total,
       showcase: showcaseOf(u.id),
+      wishlist: q.wishOf.all(u.id).slice(0, 30).map(r => CARD.get(r.card_id) && cardOut(CARD.get(r.card_id))).filter(Boolean),
       pulls: q.userPulls.all(u.id).map(r => CARD.get(r.card_id) && { ...cardOut(CARD.get(r.card_id)), at: r.created_at }).filter(Boolean),
     });
   },
@@ -1062,9 +1351,11 @@ function serveStatic(req, res, url) {
     if (err || !st.isFile()) {
       // Application d'une seule page : on renvoie index.html
       return fs.createReadStream(path.join(PUBLIC_DIR, 'index.html'))
-        .on('open', () => res.writeHead(200, { 'content-type': MIME['.html'] })).pipe(res);
+        .on('open', () => res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-cache' })).pipe(res);
     }
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'public, max-age=300' });
+    // La page elle-même n'est jamais gardée en cache : les joueurs ont toujours la dernière version
+    const cache = file.endsWith('.html') ? 'no-cache' : 'public, max-age=300';
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': cache });
     fs.createReadStream(file).pipe(res);
   });
 }
