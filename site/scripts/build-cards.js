@@ -129,7 +129,12 @@ async function exists(url) {
 process.stdout.write('Vérification des images… ');
 const checks = [];
 for (const s of sets) {
-  checks.push(async () => { for (const l of s.logos) if (await exists(l)) { s.logo = l; break; } delete s.logos; });
+  checks.push(async () => {
+    // Logo fourni à la main (public/logos/<extension>.png, ex. logos français de Poképédia) : prioritaire
+    if (fs.existsSync(path.join(PUBLIC, 'logos', `${s.id}.png`))) s.logo = `/logos/${s.id}.png`;
+    else for (const l of s.logos) if (await exists(l)) { s.logo = l; break; }
+    delete s.logos;
+  });
   for (const c of s.cards) {
     checks.push(async () => {
       // Illustration fournie à la main (public/cards/<extension>/<numéro>/high.webp) : prioritaire
