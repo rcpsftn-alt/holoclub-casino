@@ -54,7 +54,16 @@ const RARITY_CLASS = {
   'illustration spéciale rare': 'SIR',
   'hyper rare': 'HR', 'méga hyper rare': 'HR', 'magnifique rare': 'HR', 'rare noir blanc': 'HR',
   'pikachu rare': 'PIKA',
+  // Pokémon TCG Pocket : ◆ à ◆◆◆◆, ★ à ★★★, ✦ / ✦✦ (chromatiques) et 👑 (couronne, la plus rare)
+  'un diamant': 'C', 'deux diamants': 'U', 'trois diamants': 'R', 'quatre diamants': 'UR',
+  'une étoile': 'IR', 'deux étoiles': 'SIR', 'trois étoiles': 'HR',
+  'un chromatique': 'SH', 'deux chromatiques': 'SH', 'couronne': 'RGB',
 };
+// Noms affichés pour les extensions Pocket (taux, récap) à la place des noms du jeu de cartes
+export const POCKET_LABEL = {
+  C: '◆', U: '◆◆', R: '◆◆◆', UR: '◆◆◆◆', IR: '★', SIR: '★★', HR: '★★★', SH: '✦ Chromatique', RGB: '👑 Couronne',
+};
+export const classLabel = (cls, serie) => (serie === 'tcgp' && POCKET_LABEL[cls]) || CLASS_LABEL[cls];
 export function classFromRarity(rarity = '') {
   return RARITY_CLASS[rarity.toLowerCase().trim()] || 'C';
 }
@@ -96,7 +105,18 @@ const ERAS = {
   },
 };
 
+// Pokémon TCG Pocket : 5 cartes, 3 ◆ puis 2 cartes tirées avec les taux affichés dans le jeu
+// (4e carte et 5e carte ; ✦ et ✦✦ réunis en SH ; une extension sans chromatique répartit leur part sur les autres).
+// fixed: {} : ici, tous les taux sont donnés tels quels (pas de taux fixe 1/400 pour les hyper rares).
+ERAS.tcgp = {
+  label: '5 cartes · 2 cartes ◆◆ ou mieux', price: SMALL_PACK_PRICE, fixed: {},
+  slots: [C, C, C,
+    { U: 89, R: 4.95, UR: 1.666, IR: 2.572, SIR: 0.5, HR: 0.222, SH: 1.047, RGB: 0.04 },
+    { U: 56, R: 19.8, UR: 6.664, IR: 10.288, SIR: 2, HR: 0.888, SH: 4.19, RGB: 0.16 }],
+};
+
 const SERIE_ERA = {
+  tcgp: 'tcgp',
   base: 'wotc', neo: 'wotc', misc: 'wotc', ecard: 'ecard', pop: 'pop', ex: 'ex',
   dp: 'dp', pl: 'dp', hgss: 'dp', col: 'dp', bw: 'bw', xy: 'bw', sm: 'sm', swsh: 'swsh', sv: 'sv', me: 'sv',
 };
@@ -167,7 +187,7 @@ export function packFor(set) {
   // Destinées Occultes, Destinées de Paldea… : un chromatique peut remplacer la reverse
   const slots = def.slots.map(s => (s === REVERSE && hasShiny ? { ...REVERSE, SH: 22 } : s));
   // fixed : taux fixes par classe (vrais taux de l'extension s'ils sont connus, sinon hyper rare 1/400, Mew RGB 1/4 000)
-  return { label: def.label, price: def.price || PACK_PRICE, size: slots.length, slots, fixed: { ...FIXED_CHANCE, ...SET_RATES[set.id] } };
+  return { label: def.label, price: def.price || PACK_PRICE, size: slots.length, slots, fixed: def.fixed ?? { ...FIXED_CHANCE, ...SET_RATES[set.id] } };
 }
 
 // ---------------------------------------------------------------------------

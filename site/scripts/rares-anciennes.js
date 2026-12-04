@@ -23,7 +23,7 @@ function setRarity(c, rarity, cls) {
 
 // Une extension est concernée si elle a des « Rare » mais aucune « Rare holo » (Base à Soleil et Lune).
 // Écarlate et Violet / Méga-Évolution : pas de rare holo dans ces séries, rien à faire.
-const MODERN = new Set(['sv', 'me']);
+const MODERN = new Set(['sv', 'me', 'tcgp']);
 export const needsFix = s => !MODERN.has(s.serie) && s.id !== '30th'
   && s.cards.some(c => c.rarity === 'Rare') && !s.cards.some(c => (c.cls || classFromRarity(c.rarity)) === 'RH');
 

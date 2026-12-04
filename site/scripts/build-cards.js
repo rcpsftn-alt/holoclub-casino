@@ -2,10 +2,12 @@
 // Usage :
 //   node scripts/build-cards.js              -> toutes les extensions qui ont des boosters
 //   node scripts/build-cards.js sv08 sv09    -> extensions précises (ids TCGdex)
+//   node scripts/build-cards.js A1 A2 --merge -> ajoute / met à jour ces extensions dans data/cards.json sans toucher aux autres
 //
 // - Rareté exacte de chaque carte (via /rarities, quelques requêtes au lieu d'une par carte).
 // - Si une carte n'a pas d'image en français, on prend l'image anglaise de la même carte.
-// - On ignore les promos, kits du dresseur, McDonald's, TCG Pocket et les extensions sans images.
+// - On ignore les promos, kits du dresseur, McDonald's et les extensions sans images.
+// - Pokémon TCG Pocket (série « tcgp ») : boosters de 5 cartes, voir ERAS.tcgp dans economy.js.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +17,8 @@ import { fixOldRares } from './rares-anciennes.js';
 const API = 'https://api.tcgdex.net/v2';
 const OUT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'cards.json');
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
-const SKIP_SERIES = new Set(['tcgp', 'mc', 'tk']);
+const SKIP_SERIES = new Set(['mc', 'tk']);
+const SERIE_NAMES = { tcgp: 'TCG Pocket' }; // nom plus court dans la boutique
 const MIN_CARDS = 15; // en dessous (avec image), pas de booster crédible
 
 async function get(url, tries = 4) {
@@ -82,7 +85,7 @@ function buildSet(id) {
   // Logos possibles, vérifiés plus bas (certains n'existent qu'en .png ou qu'en anglais)
   const logos = [fr.logo, en?.logo].filter(Boolean).flatMap(l => [`${l}.webp`, `${l}.png`]);
   return {
-    id: fr.id, name: fr.name, serie: fr.serie?.id || '', serieName: fr.serie?.name || '',
+    id: fr.id, name: fr.name, serie: fr.serie?.id || '', serieName: SERIE_NAMES[fr.serie?.id] || fr.serie?.name || '',
     releaseDate: fr.releaseDate || '', logo: null, logos, cards,
   };
 }
@@ -143,6 +146,13 @@ await mapLimit(checks, 32, fn => fn());
 const broken = sets.flatMap(s => s.cards.filter(c => c.noImage).map(c => c.id));
 console.log(`${broken.length} carte(s) sans aucune image${broken.length ? ` (retirées des boosters) : ${broken.join(', ')}` : ''}`);
 
+// --merge : on garde les autres extensions déjà dans data/cards.json
+if (process.argv.includes('--merge') && fs.existsSync(OUT)) {
+  const mine = new Set(sets.map(s => s.id));
+  const before = JSON.parse(fs.readFileSync(OUT, 'utf8')).sets.filter(s => !mine.has(s.id));
+  console.log(`Fusion : ${before.length} extensions déjà présentes gardées`);
+  sets.push(...before);
+}
 // Les plus récentes d'abord
 sets.sort((a, b) => (b.releaseDate || '').localeCompare(a.releaseDate || ''));
 if (!sets.length) throw new Error('Aucune extension utilisable, rien n\'a été écrit.');

@@ -13,7 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   START_COINS, DAILY_COINS, START_POKE, DAILY_POKE, DAILY_COOLDOWN_MS, CONVERT_RATE, CONVERT_MIN,
   FREE_PACK_EVERY_MS, FREE_PACK_MAX, FREE_PACK_START,
-  SELL_VALUE, TIER_LABEL, CLASS_LABEL, CLASS_TIER, classFromRarity, packFor, drawPack, packStats, slotOdds, MYSTERY,
+  SELL_VALUE, TIER_LABEL, CLASS_LABEL, CLASS_TIER, classFromRarity, classLabel, packFor, drawPack, packStats, slotOdds, MYSTERY,
 } from './economy.js';
 import {
   PITY_MAX, PITY_CLASSES, PITY_RESET, GOLD_LAST_SLOT, GOLD_FALLBACK, STREAK_REWARDS,
@@ -105,7 +105,7 @@ for (const set of catalog.sets) {
   if (set.resale > target + 1) console.warn(`⚠️  ${set.name} : la revente d'un booster rapporte ${Math.round(set.resale)} pour un prix de ${set.pack.price}`);
   set.rates = Object.entries(classChance)
     .sort(([a], [b]) => Object.keys(CLASS_LABEL).indexOf(a) - Object.keys(CLASS_LABEL).indexOf(b))
-    .map(([cls, chance]) => ({ cls, label: CLASS_LABEL[cls], chance, count: pools[cls].length }));
+    .map(([cls, chance]) => ({ cls, label: classLabel(cls, set.serie), chance, count: pools[cls].length }));
 }
 console.log(`Catalogue : ${SET.size} extensions, ${CARD.size} cartes`);
 
@@ -1010,7 +1010,7 @@ function cardOut(c, extra = {}) {
   const set = SET.get(c.setId);
   return {
     id: c.id, name: c.name, image: c.image, number: c.number, tier: c.tier, rarity: c.rarity, setId: c.setId,
-    cls: c.cls, classLabel: CLASS_LABEL[c.cls], odds: c.odds,
+    cls: c.cls, classLabel: classLabel(c.cls, set?.serie), odds: c.odds,
     classOdds: set?.rates.find(r => r.cls === c.cls)?.chance || 0, setName: set?.name, lang: c.lang, ...extra,
   };
 }
@@ -1608,7 +1608,7 @@ const routes = {
       const cards = (ids || []).map(id => CARD.get(id)).filter(Boolean);
       const hits = cards.filter(c => c.tier === 'H' || c.tier === 'X')
         .sort((a, b) => RANK.indexOf(a.cls) - RANK.indexOf(b.cls))
-        .map(c => ({ id: c.id, name: c.name, image: c.image, tier: c.tier, cls: c.cls, rarity: c.rarity, classLabel: CLASS_LABEL[c.cls] }));
+        .map(c => ({ id: c.id, name: c.name, image: c.image, tier: c.tier, cls: c.cls, rarity: c.rarity, classLabel: classLabel(c.cls, SET.get(c.setId)?.serie) }));
       return {
         id: o.id, userId: o.user_id, name: o.name, avatar: o.avatar, setId: o.set_id, setName: (o.set_id === MYSTERY_SET.id ? MYSTERY_SET : SET.get(o.set_id))?.name || o.set_id,
         count: o.count, freeUsed: o.free_used, paidPP: o.paid_pp, nbCards: ids ? ids.length : null, hits, at: o.created_at,
