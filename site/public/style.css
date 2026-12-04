@@ -844,3 +844,26 @@ a.avatar-btn { display: inline-flex; }
 .gift-card p b { color: var(--text); }
 .gift-btn { width: 100%; font-size: 16px; padding: 14px; }
 @keyframes gift-in { from { opacity: 0; transform: scale(.96); } }
+
+/* ---------- Boutique : événements en tuiles, barre d'état fine, conversion en bas ---------- */
+.shop-events { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.shop-events > div:empty, .shop-status > div:empty { display: none; }
+.shop-events > div > div { display: flex; }
+.shop-events .hunt-box, .shop-events .theme-box, .shop-events .mystery-box {
+  height: 100%; margin: 0; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 14px; box-sizing: border-box; align-content: flex-start; }
+.shop-events .hunt-card { width: 50px; }
+.shop-events .theme-covers img { width: 40px; } .shop-events .theme-covers img + img { margin-left: -24px; }
+.shop-events .mystery-ico { width: 44px; height: 44px; font-size: 24px; }
+.shop-events .hunt-text b, .shop-events .theme-text b, .shop-events .mystery-text b { font-size: 18px; line-height: 1.2; }
+.shop-events .hunt-text span:first-of-type, .shop-events .theme-text span, .shop-events .mystery-text span, .shop-events .hunt-prev { display: none; }
+.shop-events .hunt-text span { font-size: 12px; }
+.shop-events .hunt-box > .btn, .shop-events .theme-box > .btn { width: 100%; margin-top: auto; }
+.shop-events .mystery-box .buy { min-width: 0; width: 100%; margin-top: auto; }
+.shop-status { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
+.shop-status > div { flex: 1 1 280px; }
+.shop-status .free-box, .shop-status .gold-box { margin: 0; padding: 10px 14px 13px; height: 100%; box-sizing: border-box; }
+.shop-status .free-ico { font-size: 22px; }
+.shop-status .daily-text b { font-size: 15px; }
+.shop-status .daily-text span { font-size: 12px; }
+.shop-convert { margin-top: 18px; }
+@media (max-width: 760px) { .shop-events { grid-template-columns: 1fr; gap: 8px; } }

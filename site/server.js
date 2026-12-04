@@ -1391,12 +1391,10 @@ const routes = {
     send(res, 200, result);
   },
 
-  // Daily du site : en Poképièces (le daily en CasinoCoins se prend sur Discord avec /daily)
+  // Daily du site en Poképièces : retiré (on garde seulement les boosters gratuits). Le daily CasinoCoins reste sur Discord.
   'POST /api/daily': (req, res) => {
     const u = requireUser(req);
-    const after = claimDaily(u.id, 'poke');
-    notify(u.id);
-    send(res, 200, { gained: DAILY_POKE, ...publicUser(after) });
+    throw new HttpError(410, `${u.name}, la récompense du jour a été retirée : profite des boosters gratuits !`);
   },
 
   // Conversion à sens unique : CasinoCoins -> Poképièces

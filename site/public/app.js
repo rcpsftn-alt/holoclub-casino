@@ -211,12 +211,14 @@ function renderLogin() {
 async function viewShop() {
   const v = $('#view');
   v.innerHTML = `<h1>Boutique</h1><p class="sub">Choisis une extension et ouvre un booster avec tes Poképièces.</p>
-    <div id="hunt"></div><div id="theme"></div><div id="mystery"></div><div id="gold"></div><div id="pocket"></div><div id="free"></div><div id="daily"></div><div id="convert"></div>
+    <div class="shop-events"><div id="hunt"></div><div id="theme"></div><div id="mystery"></div></div>
+    <div class="shop-status"><div id="gold"></div><div id="pocket"></div><div id="free"></div></div>
     <div class="shop-tools">
       <input id="shop-search" type="search" placeholder="Chercher une extension…" value="${esc(state.shopSearch)}" aria-label="Chercher une extension">
       <div id="series" class="chips"></div>
     </div>
     <div id="sets" class="sets"></div>
+    <div id="convert" class="shop-convert"></div>
     <h2>Dernières belles cartes</h2><div id="feed" class="feed"></div>`;
   const [{ sets, convert, dailyPoke, mystery, favorites }, feed] = await Promise.all([api('/api/sets'), api('/api/feed')]);
   state.feed = feed;
@@ -227,7 +229,6 @@ async function viewShop() {
   if (state.shopSerie === 'fav' && !state.favs.size) state.shopSerie = null;
   state.shopSerie ||= state.favs.size ? 'fav' : sets[0]?.serie || 'all';
   renderFree();
-  renderDaily();
   renderConvert();
   renderSeries();
   renderGold(); renderPocket();
