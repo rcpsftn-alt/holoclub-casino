@@ -227,12 +227,24 @@ function pick(odds) {
   return Object.keys(odds).at(-1);
 }
 
+// Une même carte holo ou mieux ne sort pas deux fois dans une ouverture (x10 compris) : seen = cartes holo ou mieux
+// déjà sorties. La rareté est tirée avant la carte, donc les taux par rareté ne changent pas ; on écarte seulement
+// les cartes déjà sorties de la pioche de cette rareté (s'il n'en reste aucune autre, une répétition reste possible).
+export const NO_REPEAT_TIERS = new Set(['H', 'X']);
+export function pickCard(pool, seen) {
+  let from = pool;
+  if (seen && NO_REPEAT_TIERS.has(CLASS_TIER[pool[0]?.cls])) {
+    const left = pool.filter(c => !seen.has(c.id));
+    if (left.length) from = left;
+  }
+  const c = from[crypto.randomInt(from.length)];
+  if (seen && NO_REPEAT_TIERS.has(CLASS_TIER[c.cls])) seen.add(c.id);
+  return c;
+}
+
 // Tire un booster. pools = { classe: [cartes] }. Les cartes sortent dans l'ordre des emplacements (hit à la fin).
-export function drawPack(pack, pools) {
-  return pack.slots.map(slot => {
-    const pool = pools[pick(slotOdds(slot, pools, pack.fixed))];
-    return pool[crypto.randomInt(pool.length)];
-  });
+export function drawPack(pack, pools, seen = null) {
+  return pack.slots.map(slot => pickCard(pools[pick(slotOdds(slot, pools, pack.fixed))], seen));
 }
 
 // Chances d'une extension : par classe (au moins une par booster) et par carte précise

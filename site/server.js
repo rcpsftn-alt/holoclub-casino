@@ -13,7 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   START_COINS, DAILY_COINS, START_POKE, DAILY_POKE, DAILY_COOLDOWN_MS, CONVERT_RATE, CONVERT_MIN,
   FREE_PACK_EVERY_MS, FREE_PACK_MAX, FREE_PACK_START,
-  SELL_VALUE, TIER_LABEL, CLASS_LABEL, CLASS_TIER, classFromRarity, classLabel, packFor, drawPack, packStats, slotOdds, MYSTERY,
+  SELL_VALUE, TIER_LABEL, CLASS_LABEL, CLASS_TIER, classFromRarity, classLabel, packFor, drawPack, pickCard, NO_REPEAT_TIERS, packStats, slotOdds, MYSTERY,
 } from './economy.js';
 import {
   PITY_MAX, PITY_CLASSES, PITY_RESET, GOLD_LAST_SLOT, GOLD_FALLBACK, STREAK_REWARDS,
@@ -719,28 +719,27 @@ function grant(userId, reward, reason) {
   if (reward.gold) q.addGold.run(reward.gold, userId, reward.gold);
 }
 
-// Tire un booster en remplaçant la dernière carte (booster doré, pity)
-function pickFrom(pools, order) {
+// Tire un booster en remplaçant la dernière carte (booster doré, pity). seen : voir pickCard (pas deux fois la même holo)
+function pickFrom(pools, order, seen = null) {
   const k = order.find(c => pools[c]?.length);
-  const pool = pools[k];
-  return pool[crypto.randomInt(pool.length)];
+  return pickCard(pools[k], seen);
 }
-function pickWeighted(pools, weights, fallback) {
+function pickWeighted(pools, weights, fallback, seen = null) {
   const odds = slotOdds(weights, pools);
   const k0 = Object.keys(odds)[0];
-  if (!Object.keys(weights).includes(k0)) return pickFrom(pools, fallback); // aucune classe voulue dans l'extension
+  if (!Object.keys(weights).includes(k0)) return pickFrom(pools, fallback, seen); // aucune classe voulue dans l'extension
   let r = crypto.randomInt(1_000_000) / 1_000_000;
-  for (const [k, p] of Object.entries(odds)) { if (r < p) return pools[k][crypto.randomInt(pools[k].length)]; r -= p; }
-  return pickFrom(pools, fallback);
+  for (const [k, p] of Object.entries(odds)) { if (r < p) return pickCard(pools[k], seen); r -= p; }
+  return pickFrom(pools, fallback, seen);
 }
 
 // Carte d'un god pack : poids simples, sans taux fixe (sinon une hyper rare resterait à 1/400)
-function pickGod(pools, weights) {
+function pickGod(pools, weights, seen = null) {
   const odds = slotOdds(weights, pools, {});
-  if (!Object.keys(odds).every(k => k in weights)) return pickFrom(pools, GOD_FALLBACK);
+  if (!Object.keys(odds).every(k => k in weights)) return pickFrom(pools, GOD_FALLBACK, seen);
   let r = crypto.randomInt(1_000_000) / 1_000_000;
-  for (const [k, p] of Object.entries(odds)) { if (r < p) return pools[k][crypto.randomInt(pools[k].length)]; r -= p; }
-  return pickFrom(pools, GOD_FALLBACK);
+  for (const [k, p] of Object.entries(odds)) { if (r < p) return pickCard(pools[k], seen); r -= p; }
+  return pickFrom(pools, GOD_FALLBACK, seen);
 }
 
 // ---------- Chasse de la semaine ----------
@@ -870,16 +869,20 @@ function drawAndGive(userId, set, count, lastSlot = null) {
   if (hit < 0) hit = set.pack.slots.length - 1;
   const packs = [];
   const hunt = q.huntGet.get(weekStartKey()); // créée hors transaction (currentHunt) pour ne pas annoncer une chasse annulée
+  const given = new Set(); // cartes holo ou mieux déjà sorties dans cette ouverture : pas deux fois la même (voir pickCard)
   for (let i = 0; i < count; i++) {
-    let cards = drawPack(set.pack, pools); // dans l'ordre : le hit sort en dernier
-    // God pack : toutes les cartes remplacées par des holos ou mieux (jamais dans un booster doré)
+    // God pack : toutes les cartes sont des holos ou mieux (jamais dans un booster doré)
     const god = !lastSlot && crypto.randomInt(GOD_PACK_ONE_IN) === 0;
-    if (god) {
-      cards = cards.map((_, j) => pickGod(pools, j === cards.length - 1 ? GOD_LAST_SLOT : GOD_SLOT));
-      q.insertGod.run(userId, set.id, Date.now());
-    }
-    if (lastSlot) cards[hit] = pickWeighted(pools, lastSlot, GOLD_FALLBACK);
-    if (pity + 1 >= PITY_MAX && !cards.some(c => PITY_RESET.has(c.cls))) cards[hit] = pickFrom(pools, PITY_CLASSES);
+    let seen = new Set(given);
+    let cards = god // dans l'ordre : le hit sort en dernier
+      ? set.pack.slots.map((_, j, all) => pickGod(pools, j === all.length - 1 ? GOD_LAST_SLOT : GOD_SLOT, seen))
+      : drawPack(set.pack, pools, seen);
+    if (god) q.insertGod.run(userId, set.id, Date.now());
+    // Carte remplacée (booster doré, pity) : on retire du compte la carte qui ne sera pas donnée
+    const replaceHit = draw => { seen = new Set([...given, ...cards.filter((_, j) => j !== hit).map(c => c.id)]); cards[hit] = draw(seen); };
+    if (lastSlot) replaceHit(s => pickWeighted(pools, lastSlot, GOLD_FALLBACK, s));
+    if (pity + 1 >= PITY_MAX && !cards.some(c => PITY_RESET.has(c.cls))) replaceHit(s => pickFrom(pools, PITY_CLASSES, s));
+    for (const c of cards) if (NO_REPEAT_TIERS.has(CLASS_TIER[c.cls])) given.add(c.id);
     pity = cards.some(c => PITY_RESET.has(c.cls)) || pity + 1 >= PITY_MAX ? 0 : pity + 1;
     const out = [];
     for (const c of cards) {
@@ -921,7 +924,8 @@ function openTheme(u, res) {
     if (q.userById.get(u.id).theme_last === today) throw new HttpError(400, 'Tu as déjà ouvert le booster du jour, reviens demain !');
     q.setThemeLast.run(today, u.id);
     const before = new Set(q.ownedAll.all(u.id).map(r => r.card_id));
-    const cards = t.slots.map(slot => pickWeighted(t.pools, slot, ['RH', 'H1', 'UR', 'IR', 'R', 'U', 'C', 'PIKA', 'SIR', 'HR', 'SH']));
+    const seen = new Set(); // pas deux fois la même holo dans le booster du jour
+    const cards = t.slots.map(slot => pickWeighted(t.pools, slot, ['RH', 'H1', 'UR', 'IR', 'R', 'U', 'C', 'PIKA', 'SIR', 'HR', 'SH'], seen));
     const hunt = q.huntGet.get(weekStartKey());
     const out = cards.map(c => {
       q.addCard.run(u.id, c.id);
