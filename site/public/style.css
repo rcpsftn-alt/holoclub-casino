@@ -824,3 +824,23 @@ a.avatar-btn { display: inline-flex; }
 .trophy-god { border-color: #ffd70088; color: #ffd700; }
 .trophy-hunt { border-color: #ff6b6b88; color: #ff8f8f; }
 .board-note { margin: -4px 0 8px; }
+
+/* ---------- Cadeau d'arrivée de TCG Pocket ---------- */
+.pocket-box { background: linear-gradient(120deg, #123a3a, #2a2050); border-color: #5ee0ff50; }
+.pocket-box span { flex: 1; }
+.btn-pocket { background: linear-gradient(180deg, #9ff0ff, #5ec8ff); color: #002a3a; }
+.gift-overlay {
+  position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 20px;
+  background: #05061acc; backdrop-filter: blur(6px); animation: gift-in .3s ease;
+}
+.gift-card {
+  width: min(420px, 100%); text-align: center; padding: 26px 22px 22px; border-radius: 22px;
+  background: linear-gradient(160deg, #1d2a5a, #2a1d50 60%, #123a3a); border: 1px solid #5ee0ff60;
+  box-shadow: 0 30px 80px #000c, 0 0 60px #5ee0ff30;
+}
+.gift-emoji { font-size: 52px; line-height: 1; margin-bottom: 8px; }
+.gift-card h2 { margin: 0 0 10px; font-size: 22px; }
+.gift-card p { color: var(--muted); margin: 0 0 18px; line-height: 1.45; }
+.gift-card p b { color: var(--text); }
+.gift-btn { width: 100%; font-size: 16px; padding: 14px; }
+@keyframes gift-in { from { opacity: 0; transform: scale(.96); } }

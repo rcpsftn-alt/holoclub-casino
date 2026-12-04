@@ -211,7 +211,7 @@ function renderLogin() {
 async function viewShop() {
   const v = $('#view');
   v.innerHTML = `<h1>Boutique</h1><p class="sub">Choisis une extension et ouvre un booster avec tes Poképièces.</p>
-    <div id="hunt"></div><div id="theme"></div><div id="mystery"></div><div id="gold"></div><div id="free"></div><div id="daily"></div><div id="convert"></div>
+    <div id="hunt"></div><div id="theme"></div><div id="mystery"></div><div id="gold"></div><div id="pocket"></div><div id="free"></div><div id="daily"></div><div id="convert"></div>
     <div class="shop-tools">
       <input id="shop-search" type="search" placeholder="Chercher une extension…" value="${esc(state.shopSearch)}" aria-label="Chercher une extension">
       <div id="series" class="chips"></div>
@@ -230,7 +230,7 @@ async function viewShop() {
   renderDaily();
   renderConvert();
   renderSeries();
-  renderGold();
+  renderGold(); renderPocket();
   api('/api/theme').then(t => { state.theme = t; renderTheme(); }).catch(() => {});
   api('/api/hunt').then(h => { state.hunt = h; renderHunt(); }).catch(() => {});
   renderSets();
@@ -246,8 +246,16 @@ async function viewShop() {
     : '<p class="empty">Personne n\'a encore tiré de grosse carte. À toi de jouer !</p>';
 }
 
+// Boosters Pocket offerts (cadeau d'arrivée) : seulement sur les extensions TCG Pocket, utilisés avant les gratuits
+const pocketFor = s => (s?.serie === 'tcgp' ? state.me.pocketPacks || 0 : 0);
+
 // Bouton d'achat : gratuit tant qu'il reste des boosters gratuits, sinon en Poképièces
 function buyButton(s) {
+  const pk = pocketFor(s);
+  if (pk > 0) {
+    return `<button class="btn btn-gold btn-pocket" data-action="open" data-set="${esc(s.id)}" data-free="1">
+      Booster offert<small>🎉 ${pk} restant${pk > 1 ? 's' : ''}</small></button>`;
+  }
   if (state.me.freePacks > 0) {
     return `<button class="btn btn-gold" data-action="open" data-set="${esc(s.id)}" data-free="1">
       Booster gratuit<small>🎁 ${state.me.freePacks} restant${state.me.freePacks > 1 ? 's' : ''}</small></button>`;
@@ -319,10 +327,54 @@ function renderGold() {
 
 // Bouton x10 : utilise d'abord les boosters gratuits, le reste est payé
 function buy10Button(s) {
-  const free = Math.min(state.me.freePacks || 0, 10);
+  const pk = Math.min(pocketFor(s), 10);
+  const free = Math.min(state.me.freePacks || 0, 10 - pk) + pk;
   const toPay = (10 - free) * s.pack.price;
   return `<button class="btn btn-x10 ${toPay === 0 ? 'btn-gold' : ''}" data-action="open10" data-set="${esc(s.id)}" data-price="${toPay}"
-    title="Ouvrir 10 boosters${free ? ` (dont ${free} gratuit${free > 1 ? 's' : ''})` : ''}">x10<small>${toPay === 0 ? '🎁' : `${coinIcon('pokepieces')}${fmt(toPay)}`}</small></button>`;
+    title="Ouvrir 10 boosters${free ? ` (dont ${free} gratuit${free > 1 ? 's' : ''})` : ''}">x10<small>${toPay === 0 ? (pk ? '🎉' : '🎁') : `${coinIcon('pokepieces')}${fmt(toPay)}`}</small></button>`;
+}
+
+// ---------- Boosters Pocket offerts ----------
+function renderPocket() {
+  const el = $('#pocket');
+  if (!el) return;
+  const n = state.me.pocketPacks || 0;
+  el.innerHTML = n ? `<div class="gold-box pocket-box">🎉 <span>Tu as <b>${n} booster${n > 1 ? 's' : ''} Pocket offert${n > 1 ? 's' : ''}</b>, à ouvrir sur les extensions TCG Pocket.</span>
+    <button class="btn btn-gold" data-action="pocket-shop">Voir</button></div>` : '';
+}
+
+// Pop-up du cadeau d'arrivée de TCG Pocket : affiché une seule fois (le cadeau est noté dès qu'on le récupère)
+function showPocketGift() {
+  const n = state.me.pocketGift;
+  if (!n || document.getElementById('pocket-gift')) return;
+  const d = document.createElement('div');
+  d.id = 'pocket-gift';
+  d.className = 'gift-overlay';
+  d.innerHTML = `<div class="gift-card" role="dialog" aria-modal="true" aria-labelledby="gift-title">
+    <div class="gift-emoji">🎉</div>
+    <h2 id="gift-title">TCG Pocket arrive sur HoloClub !</h2>
+    <p>Pour fêter ça, tu reçois <b>${n} boosters offerts</b> à ouvrir sur les extensions <b>TCG Pocket</b>
+      (Puissance Génétique, L'Île Fabuleuse, Méga-Ascension…).</p>
+    <button class="btn btn-gold gift-btn" data-action="pocket-gift">Récupérer mes ${n} boosters</button>
+  </div>`;
+  document.body.append(d);
+  setTimeout(confetti, 300);
+}
+async function claimPocketGift(btn) {
+  btn.disabled = true;
+  try {
+    const r = await api('/api/pocket-gift', {});
+    state.me.pocketPacks = r.pocketPacks;
+  } catch (e) { toast(e.message, true); }
+  delete state.me.pocketGift;
+  document.getElementById('pocket-gift')?.remove();
+  goPocketShop();
+}
+function goPocketShop() {
+  state.shopSerie = 'tcgp'; state.shopSearch = '';
+  if (location.hash !== '#/boutique') location.hash = '#/boutique';
+  else { renderSeries(); renderSets(); renderPocket(); }
+  setTimeout(() => $('#series')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 300);
 }
 
 // ---------- Boosters gratuits (1 toutes les 10 min, 20 max) ----------
@@ -1026,8 +1078,9 @@ async function openPack(setId, free = false, count = 1, extra = {}) {
   finally { openBusy = false; }
   setBalance('pokepieces', result.pokepieces);
   syncFree(result);
-  for (const k of ['goldPacks', 'pity', 'themeAvailable']) if (result[k] !== undefined) state.me[k] = result[k];
-  renderGold(); renderTheme(); renderMystery(); refreshMissions();
+  for (const k of ['goldPacks', 'pity', 'themeAvailable', 'pocketPacks']) if (result[k] !== undefined) state.me[k] = result[k];
+  renderGold(); renderPocket(); renderTheme(); renderMystery(); refreshMissions();
+  if (result.pocketUsed) renderSets();
   const multi = count > 1;
   for (const c of result.packs.flat()) c.mine = true; // cartes que je viens d'obtenir (vitrine possible)
   opening = { set, pack, packs: result.packs, cards: multi ? result.packs.flat() : result.cards, i: 0, revealed: false, setId, multi,
@@ -1175,11 +1228,11 @@ function renderAgain() {
       <button class="btn" data-action="close-opening">Fermer</button>`;
     return;
   }
-  const price = opening.pack.price, free = state.me.freePacks || 0;
   const n = opening.multi ? 10 : 1;
+  const price = opening.pack.price, pk = Math.min(pocketFor(opening.set), n), free = (state.me.freePacks || 0) + pk;
   const toPay = Math.max(0, n - free) * price;
   const can = toPay <= state.me.pokepieces;
-  const label = toPay === 0 ? `🎁 gratuit${n > 1 ? 's' : ''}` : `${coinIcon('pokepieces', true)}${fmt(toPay)}${free ? ` + 🎁 ${Math.min(free, n)}` : ''}`;
+  const label = toPay === 0 ? `${pk ? '🎉 offert' : '🎁 gratuit'}${n > 1 ? 's' : ''}` : `${coinIcon('pokepieces', true)}${fmt(toPay)}${free ? ` + 🎁 ${Math.min(free, n)}` : ''}`;
   $('.opening-actions', ov).innerHTML = `
     <button class="btn ${toPay === 0 ? 'btn-gold' : 'btn-holo'}" data-action="again" ${can ? '' : 'disabled'}>Rouvrir${n > 1 ? ' x10' : ''} · ${label}</button>
     <button class="btn" data-action="close-opening">Fermer</button>`;
@@ -1272,7 +1325,7 @@ document.addEventListener('click', async e => {
   if (a === 'flip') return flip();
   if (a === 'reveal-all') return showRecap();
   if (a === 'close-opening') return closeOpening();
-  if (a === 'again') { const { setId, multi } = opening; ov.classList.remove('recap-mode'); return openPack(setId, state.me.freePacks > 0, multi ? 10 : 1); }
+  if (a === 'again') { const { setId, multi, set } = opening; ov.classList.remove('recap-mode'); return openPack(setId, state.me.freePacks > 0 || pocketFor(set) > 0, multi ? 10 : 1); }
   if (a === 'open10') return openPack(el.dataset.set, true, 10);
   if (a === 'admin-badge-quick') {
     const f = el.closest('form');
@@ -1315,6 +1368,8 @@ document.addEventListener('click', async e => {
     } catch (err) { toast(err.message, true); }
     return;
   }
+  if (a === 'pocket-gift') return claimPocketGift(el);
+  if (a === 'pocket-shop') return goPocketShop();
   if (a === 'serie') { state.shopSerie = el.dataset.serie; renderSeries(); return renderSets(); }
   if (a === 'rates') return showRates(el.dataset.set);
   if (a === 'admin-quick') return adminGive(Number(el.dataset.user), Number(el.dataset.pp || 0), Number(el.dataset.free || 0), '');
@@ -1538,9 +1593,10 @@ async function refreshCasino() {
     const me = await api('/api/me');
     syncFree(me);
     const was = state.me.themeAvailable;
-    for (const k of ['pity', 'goldPacks', 'themeAvailable', 'nextDailyPoke']) if (me[k] !== undefined) state.me[k] = me[k];
+    for (const k of ['pity', 'goldPacks', 'themeAvailable', 'nextDailyPoke', 'pocketPacks']) if (me[k] !== undefined) state.me[k] = me[k];
+    if (me.pocketGift && !state.me.pocketGift) { state.me.pocketGift = me.pocketGift; showPocketGift(); }
     if (was !== state.me.themeAvailable && state.theme) api('/api/theme').then(t => { state.theme = t; renderTheme(); }).catch(() => {});
-    renderGold();
+    renderGold(); renderPocket();
     if (me.coins !== state.me.coins) {
       const diff = (me.coins ?? 0) - (state.me.coins ?? 0);
       if (state.me.coins != null && me.coins != null && diff > 0) toast(`+${fmt(diff)} CasinoCoins`);
@@ -1566,4 +1622,5 @@ document.addEventListener('visibilitychange', refreshCasino);
     listen();
   } catch { state.me = null; }
   render();
+  if (state.me?.pocketGift) showPocketGift();
 })();

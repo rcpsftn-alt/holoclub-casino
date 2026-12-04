@@ -301,7 +301,9 @@ db.exec(`
     // (ex. ceux annulés après une triche : le profil montre packs_bonus + les boosters réellement ouverts)
     ['badge', "TEXT NOT NULL DEFAULT ''"], ['badge_note', "TEXT NOT NULL DEFAULT ''"], ['packs_bonus', 'INTEGER NOT NULL DEFAULT 0'],
     // Couleur de l'étiquette (#rrggbb) et personnalisation du profil par le joueur (JSON : bio, couleur, bannière, type, carte fétiche)
-    ['badge_color', "TEXT NOT NULL DEFAULT ''"], ['profile', "TEXT NOT NULL DEFAULT '{}'"]]) {
+    ['badge_color', "TEXT NOT NULL DEFAULT ''"], ['profile', "TEXT NOT NULL DEFAULT '{}'"],
+    // Boosters offerts utilisables seulement sur les extensions TCG Pocket (cadeau d'arrivée de Pocket)
+    ['pocket_packs', 'INTEGER NOT NULL DEFAULT 0']]) {
     if (!has('users', col)) db.exec(`ALTER TABLE users ADD COLUMN ${col} ${ddl}`);
   }
   if (has('users', 'packs_shown')) { // ancienne version : nombre fixe -> écart avec le vrai compteur
@@ -326,6 +328,8 @@ const q = {
   setDaily: db.prepare('UPDATE users SET last_daily = ? WHERE id = ?'),
   setDailyPoke: db.prepare('UPDATE users SET last_daily_poke = ? WHERE id = ?'),
   setFreePacks: db.prepare('UPDATE users SET free_packs = ?, free_packs_at = ? WHERE id = ?'),
+  addPocket: db.prepare('UPDATE users SET pocket_packs = pocket_packs + ? WHERE id = ? AND pocket_packs + ? >= 0'),
+  hasClaim: db.prepare('SELECT 1 FROM claims WHERE user_id = ? AND key = ? AND period = ?'),
   ledger: db.prepare('INSERT INTO ledger (user_id, delta, currency, reason, created_at) VALUES (?, ?, ?, ?, ?)'),
   session: db.prepare('SELECT user_id FROM sessions WHERE token = ? AND expires > ?'),
   insertSession: db.prepare('INSERT INTO sessions (token, user_id, expires) VALUES (?, ?, ?)'),
@@ -454,6 +458,9 @@ function freePacksOf(u, now = Date.now()) {
   return { freePacks: count, nextFreeIn: count >= FREE_PACK_MAX ? null : at + FREE_PACK_EVERY_MS - now, freeMax: FREE_PACK_MAX, freeAt: at };
 }
 
+// Cadeau d'arrivée de TCG Pocket : POCKET_GIFT boosters offerts, une seule fois par compte (noté dans claims)
+const POCKET_GIFT = 50, POCKET_GIFT_KEY = 'cadeau-pocket';
+
 function publicUser(u) {
   return {
     name: u.name,
@@ -462,6 +469,7 @@ function publicUser(u) {
     discordId: u.discord_id,
     tradesPending: q.pendingIn.get(u.id).n,
     goldPacks: u.gold_packs, pity: u.pity, pityMax: PITY_MAX, themeAvailable: u.theme_last !== dayKey(),
+    pocketPacks: u.pocket_packs, ...(q.hasClaim.get(u.id, POCKET_GIFT_KEY, 'always') ? {} : { pocketGift: POCKET_GIFT }),
     ...(ADMINS.has(u.discord_id) ? { isAdmin: true } : {}),
     coins: u.coins,
     pokepieces: u.pokepieces,
@@ -1110,6 +1118,19 @@ const routes = {
     send(res, 200, { devLogin: DEV_LOGIN, discordLogin: Boolean(CLIENT_ID && CLIENT_SECRET) });
   },
 
+  // Cadeau d'arrivée de TCG Pocket : une seule fois par compte
+  'POST /api/pocket-gift': async (req, res) => {
+    const u = requireUser(req);
+    const after = tx(() => {
+      if (q.hasClaim.get(u.id, POCKET_GIFT_KEY, 'always')) throw new HttpError(400, 'Cadeau déjà récupéré');
+      q.insertClaim.run(u.id, POCKET_GIFT_KEY, 'always', Date.now());
+      q.addPocket.run(POCKET_GIFT, u.id, POCKET_GIFT);
+      return q.userById.get(u.id);
+    });
+    console.log(`Cadeau Pocket : ${u.name} (+${POCKET_GIFT})`);
+    send(res, 200, { pocketPacks: after.pocket_packs });
+  },
+
   'GET /api/me': async (req, res) => {
     const u = currentUser(req);
     send(res, u ? 200 : 401, u ? await meOut(u) : { error: 'non connecté' });
@@ -1151,10 +1172,14 @@ const routes = {
     // count = 1 ou 10. Avec free, on utilise d'abord les boosters gratuits, le reste est payé en Poképièces.
     const count = body.count === 10 ? 10 : 1;
     const result = tx(() => {
-      const fp = freePacksOf(q.userById.get(u.id)); // relu dans la transaction
-      const freeUsed = body.free ? Math.min(fp.freePacks, count) : 0;
-      if (body.free && count === 1 && freeUsed < 1) throw new HttpError(400, 'Plus de booster gratuit, le prochain arrive bientôt');
-      const paid = count - freeUsed;
+      const me = q.userById.get(u.id); // relu dans la transaction
+      const fp = freePacksOf(me);
+      // Extensions Pocket : les boosters Pocket offerts passent avant les boosters gratuits
+      const pocketUsed = body.free && set.serie === 'tcgp' ? Math.min(me.pocket_packs, count) : 0;
+      if (pocketUsed) q.addPocket.run(-pocketUsed, u.id, -pocketUsed);
+      const freeUsed = body.free ? Math.min(fp.freePacks, count - pocketUsed) : 0;
+      if (body.free && count === 1 && pocketUsed + freeUsed < 1) throw new HttpError(400, 'Plus de booster gratuit, le prochain arrive bientôt');
+      const paid = count - pocketUsed - freeUsed;
       if (freeUsed > 0) {
         const wasFull = fp.freePacks >= FREE_PACK_MAX; // le minuteur repart dès qu'on passe sous le maximum
         q.setFreePacks.run(fp.freePacks - freeUsed, wasFull ? Date.now() : fp.freeAt, u.id);
@@ -1167,9 +1192,10 @@ const routes = {
         changeCoins(u.id, -paid * set.pack.price, `booster:${set.id}${paid > 1 ? ` x${paid}` : ''}`, 'pp');
       }
       const packs = drawAndGive(u.id, set, count);
-      q.insertOpen.run(u.id, set.id, count, freeUsed, paid * set.pack.price, JSON.stringify(packs.map(p => p.map(c => c.id))), Date.now());
+      q.insertOpen.run(u.id, set.id, count, pocketUsed + freeUsed, paid * set.pack.price, JSON.stringify(packs.map(p => p.map(c => c.id))), Date.now());
       const after = q.userById.get(u.id);
-      return { packs, cards: packs[0], freeUsed, paid, pokepieces: after.pokepieces, ...freePacksOf(after),
+      return { packs, cards: packs[0], freeUsed: pocketUsed + freeUsed, pocketUsed, paid, pokepieces: after.pokepieces, ...freePacksOf(after),
+        pocketPacks: after.pocket_packs,
         pity: after.pity, goldPacks: after.gold_packs, themeAvailable: after.theme_last !== dayKey() };
     });
     notify(u.id);
