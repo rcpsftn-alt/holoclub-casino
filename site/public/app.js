@@ -248,7 +248,8 @@ async function viewShop() {
 }
 
 // Boosters Pocket offerts (cadeau d'arrivée) : seulement sur les extensions TCG Pocket, utilisés avant les gratuits
-const pocketFor = s => (s?.serie === 'tcgp' ? state.me.pocketPacks || 0 : 0);
+// + boosters offerts sur une extension précise (airdrop), utilisés en premier
+const pocketFor = s => (s?.serie === 'tcgp' ? state.me.pocketPacks || 0 : 0) + (state.me.setPacks?.[s?.id] || 0);
 
 // Bouton d'achat : gratuit tant qu'il reste des boosters gratuits, sinon en Poképièces
 function buyButton(s) {
@@ -340,8 +341,11 @@ function renderPocket() {
   const el = $('#pocket');
   if (!el) return;
   const n = state.me.pocketPacks || 0;
-  el.innerHTML = n ? `<div class="gold-box pocket-box">🎉 <span>Tu as <b>${n} booster${n > 1 ? 's' : ''} Pocket offert${n > 1 ? 's' : ''}</b>, à ouvrir sur les extensions TCG Pocket.</span>
-    <button class="btn btn-gold" data-action="pocket-shop">Voir</button></div>` : '';
+  const sets = Object.entries(state.me.setPacks || {}).filter(([id, k]) => k > 0 && state.sets?.some(s => s.id === id));
+  el.innerHTML = (n ? `<div class="gold-box pocket-box">🎉 <span>Tu as <b>${n} booster${n > 1 ? 's' : ''} Pocket offert${n > 1 ? 's' : ''}</b>, à ouvrir sur les extensions TCG Pocket.</span>
+    <button class="btn btn-gold" data-action="pocket-shop">Voir</button></div>` : '')
+    + sets.map(([id, k]) => `<div class="gold-box pocket-box">🎉 <span>Tu as <b>${k} booster${k > 1 ? 's' : ''} ${esc(state.sets.find(s => s.id === id).name)} offert${k > 1 ? 's' : ''}</b>.</span>
+    <button class="btn btn-gold" data-action="set-shop" data-set="${esc(id)}">Voir</button></div>`).join('');
 }
 
 // Pop-up du cadeau d'arrivée de TCG Pocket : affiché une seule fois (le cadeau est noté dès qu'on le récupère)
@@ -370,6 +374,46 @@ async function claimPocketGift(btn) {
   delete state.me.pocketGift;
   document.getElementById('pocket-gift')?.remove();
   goPocketShop();
+  if (state.me.setGift) setTimeout(showSetGift, 800);
+}
+// Pop-up d'un airdrop sur une extension : affiché tant qu'il n'est pas récupéré
+function showSetGift() {
+  const g = state.me.setGift;
+  if (!g || document.getElementById('pocket-gift') || document.getElementById('set-gift')) return;
+  const d = document.createElement('div');
+  d.id = 'set-gift';
+  d.className = 'gift-overlay';
+  d.innerHTML = `<div class="gift-card" role="dialog" aria-modal="true" aria-labelledby="set-gift-title">
+    <div class="gift-emoji">🎁</div>
+    <h2 id="set-gift-title">${g.n} boosters ${esc(g.setName)} offerts&nbsp;!</h2>
+    <p>${esc(g.text)}</p>
+    <button class="btn btn-gold gift-btn" data-action="set-gift">Récupérer mes ${g.n} boosters</button>
+  </div>`;
+  document.body.append(d);
+  setTimeout(confetti, 300);
+}
+async function claimSetGift(btn) {
+  btn.disabled = true;
+  const g = state.me.setGift;
+  try {
+    const r = await api('/api/set-gift', { key: g.key });
+    state.me.setPacks = r.setPacks;
+    state.me.setGift = r.setGift;
+  } catch (e) { toast(e.message, true); state.me.setGift = null; }
+  document.getElementById('set-gift')?.remove();
+  goSetShop(g.setId);
+  if (state.me.setGift) setTimeout(showSetGift, 800);
+}
+function goSetShop(id) {
+  const s = state.sets?.find(x => x.id === id);
+  state.shopSearch = '';
+  if (s) state.shopSerie = s.serie;
+  const flash = () => {
+    const art = document.getElementById(`set-${id}`);
+    if (art) { art.scrollIntoView({ behavior: 'smooth', block: 'center' }); art.classList.add('set-flash'); setTimeout(() => art.classList.remove('set-flash'), 2600); }
+  };
+  if (location.hash !== '#/boutique') { state.goSet = id; location.hash = '#/boutique'; }
+  else { renderSeries(); renderSets(); renderPocket(); setTimeout(flash, 100); }
 }
 function goPocketShop() {
   state.shopSerie = 'tcgp'; state.shopSearch = '';
@@ -1079,7 +1123,7 @@ async function openPack(setId, free = false, count = 1, extra = {}) {
   finally { openBusy = false; }
   setBalance('pokepieces', result.pokepieces);
   syncFree(result);
-  for (const k of ['goldPacks', 'pity', 'themeAvailable', 'pocketPacks']) if (result[k] !== undefined) state.me[k] = result[k];
+  for (const k of ['goldPacks', 'pity', 'themeAvailable', 'pocketPacks', 'setPacks']) if (result[k] !== undefined) state.me[k] = result[k];
   renderGold(); renderPocket(); renderTheme(); renderMystery(); refreshMissions();
   if (result.pocketUsed) renderSets();
   const multi = count > 1;
@@ -1371,6 +1415,8 @@ document.addEventListener('click', async e => {
   }
   if (a === 'pocket-gift') return claimPocketGift(el);
   if (a === 'pocket-shop') return goPocketShop();
+  if (a === 'set-gift') return claimSetGift(el);
+  if (a === 'set-shop') return goSetShop(el.dataset.set);
   if (a === 'serie') { state.shopSerie = el.dataset.serie; renderSeries(); return renderSets(); }
   if (a === 'rates') return showRates(el.dataset.set);
   if (a === 'admin-quick') return adminGive(Number(el.dataset.user), Number(el.dataset.pp || 0), Number(el.dataset.free || 0), '');
@@ -1594,8 +1640,9 @@ async function refreshCasino() {
     const me = await api('/api/me');
     syncFree(me);
     const was = state.me.themeAvailable;
-    for (const k of ['pity', 'goldPacks', 'themeAvailable', 'nextDailyPoke', 'pocketPacks']) if (me[k] !== undefined) state.me[k] = me[k];
+    for (const k of ['pity', 'goldPacks', 'themeAvailable', 'nextDailyPoke', 'pocketPacks', 'setPacks']) if (me[k] !== undefined) state.me[k] = me[k];
     if (me.pocketGift && !state.me.pocketGift) { state.me.pocketGift = me.pocketGift; showPocketGift(); }
+    if (me.setGift && !state.me.setGift) { state.me.setGift = me.setGift; showSetGift(); }
     if (was !== state.me.themeAvailable && state.theme) api('/api/theme').then(t => { state.theme = t; renderTheme(); }).catch(() => {});
     renderGold(); renderPocket();
     if (me.coins !== state.me.coins) {
@@ -1624,4 +1671,5 @@ document.addEventListener('visibilitychange', refreshCasino);
   } catch { state.me = null; }
   render();
   if (state.me?.pocketGift) showPocketGift();
+  else if (state.me?.setGift) showSetGift();
 })();

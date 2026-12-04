@@ -268,6 +268,13 @@ db.exec(`
     set_id TEXT NOT NULL,
     created_at INTEGER NOT NULL
   );
+  -- Boosters offerts utilisables seulement sur une extension précise (airdrops, voir SET_GIFTS)
+  CREATE TABLE IF NOT EXISTS set_packs (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    set_id TEXT NOT NULL,
+    n INTEGER NOT NULL CHECK (n >= 0),
+    PRIMARY KEY (user_id, set_id)
+  );
   CREATE TABLE IF NOT EXISTS admin_log (
     id INTEGER PRIMARY KEY,
     admin_id INTEGER NOT NULL REFERENCES users(id),
@@ -329,6 +336,11 @@ const q = {
   setDailyPoke: db.prepare('UPDATE users SET last_daily_poke = ? WHERE id = ?'),
   setFreePacks: db.prepare('UPDATE users SET free_packs = ?, free_packs_at = ? WHERE id = ?'),
   addPocket: db.prepare('UPDATE users SET pocket_packs = pocket_packs + ? WHERE id = ? AND pocket_packs + ? >= 0'),
+  setPacksOf: db.prepare('SELECT set_id, n FROM set_packs WHERE user_id = ? AND n > 0'),
+  setPackGet: db.prepare('SELECT n FROM set_packs WHERE user_id = ? AND set_id = ?'),
+  setPackAdd: db.prepare(`INSERT INTO set_packs (user_id, set_id, n) VALUES (?, ?, ?)
+                          ON CONFLICT (user_id, set_id) DO UPDATE SET n = n + excluded.n`),
+  setPackUse: db.prepare('UPDATE set_packs SET n = n - ? WHERE user_id = ? AND set_id = ? AND n >= ?'),
   hasClaim: db.prepare('SELECT 1 FROM claims WHERE user_id = ? AND key = ? AND period = ?'),
   ledger: db.prepare('INSERT INTO ledger (user_id, delta, currency, reason, created_at) VALUES (?, ?, ?, ?, ?)'),
   session: db.prepare('SELECT user_id FROM sessions WHERE token = ? AND expires > ?'),
@@ -460,6 +472,15 @@ function freePacksOf(u, now = Date.now()) {
 
 // Cadeau d'arrivée de TCG Pocket : POCKET_GIFT boosters offerts, une seule fois par compte (noté dans claims)
 const POCKET_GIFT = 50, POCKET_GIFT_KEY = 'cadeau-pocket';
+// Airdrops : boosters offerts sur une extension précise, récupérés une seule fois par compte via un pop-up (noté dans claims)
+const SET_GIFTS = [
+  { key: 'airdrop-flamme-blanche', setId: 'sv10.5w', n: 67, text: 'Pour vous aider pour la chasse de la semaine !' },
+].filter(g => SET.has(g.setId));
+const setPacksMap = userId => Object.fromEntries(q.setPacksOf.all(userId).map(r => [r.set_id, r.n]));
+function setGiftFor(userId) {
+  const g = SET_GIFTS.find(g => !q.hasClaim.get(userId, g.key, 'always'));
+  return g ? { key: g.key, setId: g.setId, setName: SET.get(g.setId).name, n: g.n, text: g.text } : null;
+}
 
 function publicUser(u) {
   return {
@@ -470,6 +491,7 @@ function publicUser(u) {
     tradesPending: q.pendingIn.get(u.id).n,
     goldPacks: u.gold_packs, pity: u.pity, pityMax: PITY_MAX, themeAvailable: u.theme_last !== dayKey(),
     pocketPacks: u.pocket_packs, ...(q.hasClaim.get(u.id, POCKET_GIFT_KEY, 'always') ? {} : { pocketGift: POCKET_GIFT }),
+    setPacks: setPacksMap(u.id), setGift: setGiftFor(u.id),
     ...(ADMINS.has(u.discord_id) ? { isAdmin: true } : {}),
     coins: u.coins,
     pokepieces: u.pokepieces,
@@ -1131,6 +1153,21 @@ const routes = {
     send(res, 200, { pocketPacks: after.pocket_packs });
   },
 
+  // Airdrop sur une extension : une seule fois par compte
+  'POST /api/set-gift': async (req, res) => {
+    const u = requireUser(req);
+    const body = await readJson(req);
+    const g = SET_GIFTS.find(g => g.key === body.key);
+    if (!g) throw new HttpError(400, 'Cadeau inconnu');
+    tx(() => {
+      if (q.hasClaim.get(u.id, g.key, 'always')) throw new HttpError(400, 'Cadeau déjà récupéré');
+      q.insertClaim.run(u.id, g.key, 'always', Date.now());
+      q.setPackAdd.run(u.id, g.setId, g.n);
+    });
+    console.log(`Airdrop ${g.key} : ${u.name} (+${g.n})`);
+    send(res, 200, { setPacks: setPacksMap(u.id), setId: g.setId, setGift: setGiftFor(u.id) });
+  },
+
   'GET /api/me': async (req, res) => {
     const u = currentUser(req);
     send(res, u ? 200 : 401, u ? await meOut(u) : { error: 'non connecté' });
@@ -1174,9 +1211,11 @@ const routes = {
     const result = tx(() => {
       const me = q.userById.get(u.id); // relu dans la transaction
       const fp = freePacksOf(me);
-      // Extensions Pocket : les boosters Pocket offerts passent avant les boosters gratuits
-      const pocketUsed = body.free && set.serie === 'tcgp' ? Math.min(me.pocket_packs, count) : 0;
-      if (pocketUsed) q.addPocket.run(-pocketUsed, u.id, -pocketUsed);
+      // Boosters offerts sur cette extension (airdrop), puis boosters Pocket offerts, avant les boosters gratuits
+      const setUsed = body.free ? Math.min(q.setPackGet.get(u.id, set.id)?.n || 0, count) : 0;
+      if (setUsed) q.setPackUse.run(setUsed, u.id, set.id, setUsed);
+      const pocketUsed = body.free && set.serie === 'tcgp' ? Math.min(me.pocket_packs, count - setUsed) + setUsed : setUsed;
+      if (pocketUsed > setUsed) q.addPocket.run(-(pocketUsed - setUsed), u.id, -(pocketUsed - setUsed));
       const freeUsed = body.free ? Math.min(fp.freePacks, count - pocketUsed) : 0;
       if (body.free && count === 1 && pocketUsed + freeUsed < 1) throw new HttpError(400, 'Plus de booster gratuit, le prochain arrive bientôt');
       const paid = count - pocketUsed - freeUsed;
@@ -1195,7 +1234,7 @@ const routes = {
       q.insertOpen.run(u.id, set.id, count, pocketUsed + freeUsed, paid * set.pack.price, JSON.stringify(packs.map(p => p.map(c => c.id))), Date.now());
       const after = q.userById.get(u.id);
       return { packs, cards: packs[0], freeUsed: pocketUsed + freeUsed, pocketUsed, paid, pokepieces: after.pokepieces, ...freePacksOf(after),
-        pocketPacks: after.pocket_packs,
+        pocketPacks: after.pocket_packs, setPacks: setPacksMap(u.id),
         pity: after.pity, goldPacks: after.gold_packs, themeAvailable: after.theme_last !== dayKey() };
     });
     notify(u.id);
