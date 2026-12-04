@@ -808,11 +808,39 @@ function drawAdminUsers() {
     </article>`).join('') || '<p class="empty">Aucun joueur.</p>';
 }
 
+// Fenêtre de confirmation du site (à la place de confirm() du navigateur). Renvoie une promesse : true si on valide.
+function ask({ title, text = '', html = '', ok = 'Valider', cancel = 'Annuler', emoji = '', danger = false }) {
+  return new Promise(resolve => {
+    document.getElementById('ask')?.remove();
+    const d = document.createElement('div');
+    d.id = 'ask';
+    d.className = 'gift-overlay';
+    d.innerHTML = `<div class="gift-card ask-card" role="dialog" aria-modal="true" aria-labelledby="ask-title">
+      ${emoji ? `<div class="gift-emoji">${emoji}</div>` : ''}
+      <h2 id="ask-title">${esc(title)}</h2>
+      ${text ? `<p>${esc(text)}</p>` : ''}${html}
+      <div class="ask-actions">
+        <button class="btn" data-ask="0">${esc(cancel)}</button>
+        <button class="btn ${danger ? 'btn-danger' : 'btn-holo'}" data-ask="1">${esc(ok)}</button>
+      </div></div>`;
+    const close = v => { d.remove(); document.removeEventListener('keydown', key, true); resolve(v); };
+    const key = e => { if (e.key === 'Escape') { e.stopPropagation(); close(false); } };
+    d.addEventListener('click', e => {
+      if (e.target === d) return close(false);
+      const b = e.target.closest('[data-ask]');
+      if (b) { e.stopPropagation(); close(b.dataset.ask === '1'); }
+    });
+    document.addEventListener('keydown', key, true);
+    document.body.append(d);
+    d.querySelector('[data-ask="1"]').focus();
+  });
+}
+
 async function adminGive(userId, pp, free, reason) {
   const u = state.admin.users.find(x => x.id === userId);
   const parts = [pp ? `${pp > 0 ? '+' : ''}${fmt(pp)} Poképièces` : '', free ? `${free > 0 ? '+' : ''}${free} booster(s) gratuit(s)` : ''].filter(Boolean).join(' et ');
   if (!parts) return toast('Indique des Poképièces ou des boosters', true);
-  if (!confirm(`Donner ${parts} à ${u?.name} ?`)) return;
+  if (!await ask({ title: `Donner à ${u?.name} ?`, text: parts, ok: 'Donner', emoji: '🎁' })) return;
   try {
     const r = await api('/api/admin/give', { userId, pokepieces: pp, freePacks: free, reason });
     toast(`${r.name} : ${parts}`);
@@ -1506,7 +1534,15 @@ document.addEventListener('click', async e => {
   }
   if (a === 'trade-act') {
     const act = el.dataset.act;
-    if (act === 'accept' && !confirm('Accepter cet échange ? Les cartes et Poképièces seront échangées tout de suite.')) return;
+    if (act === 'accept') {
+      // On reprend le récapitulatif de l'échange affiché dans la liste
+      const sides = el.closest('.trade')?.querySelector('.tr-sides')?.cloneNode(true);
+      const labels = sides?.querySelectorAll(':scope > div > small');
+      if (labels?.length === 2) { labels[0].textContent = 'Tu reçois'; labels[1].textContent = 'Tu donnes'; }
+      const ok = await ask({ title: 'Accepter cet échange ?', text: 'Les cartes et Poképièces seront échangées tout de suite.',
+        html: sides ? `<div class="ask-trade">${sides.outerHTML}</div>` : '', ok: 'Accepter', emoji: '🤝' });
+      if (!ok) return;
+    }
     try {
       await api('/api/trades/action', { id: Number(el.dataset.id), action: act });
       toast({ accept: '✅ Échange réussi !', refuse: 'Échange refusé', cancel: 'Échange annulé' }[act]);
@@ -1557,7 +1593,7 @@ document.addEventListener('click', async e => {
     return refreshConvert();
   }
   if (a === 'logout') {
-    if (!confirm('Se déconnecter ?')) return;
+    if (!await ask({ title: 'Se déconnecter ?', ok: 'Se déconnecter', danger: true })) return;
     await api('/auth/logout', {});
     events?.close();
     state.me = null;
