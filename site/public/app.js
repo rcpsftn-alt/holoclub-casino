@@ -211,7 +211,7 @@ function renderLogin() {
 async function viewShop() {
   const v = $('#view');
   v.innerHTML = `<h1>Boutique</h1><p class="sub">Choisis une extension et ouvre un booster avec tes Poképièces.</p>
-    <div id="theme"></div><div id="mystery"></div><div id="gold"></div><div id="free"></div><div id="daily"></div><div id="convert"></div>
+    <div id="hunt"></div><div id="theme"></div><div id="mystery"></div><div id="gold"></div><div id="free"></div><div id="daily"></div><div id="convert"></div>
     <div class="shop-tools">
       <input id="shop-search" type="search" placeholder="Chercher une extension…" value="${esc(state.shopSearch)}" aria-label="Chercher une extension">
       <div id="series" class="chips"></div>
@@ -232,6 +232,7 @@ async function viewShop() {
   renderSeries();
   renderGold();
   api('/api/theme').then(t => { state.theme = t; renderTheme(); }).catch(() => {});
+  api('/api/hunt').then(h => { state.hunt = h; renderHunt(); }).catch(() => {});
   renderSets();
   renderMystery();
   if (go) {
@@ -266,6 +267,25 @@ function renderTheme() {
       <span>${t.size} cartes de ${esc(t.name)} prises dans toutes les extensions (${fmt(t.total)} possibles) · la dernière holo ou mieux</span></div>
     ${state.me.themeAvailable ? '<button class="btn btn-gold" data-action="open-theme">Ouvrir</button>'
       : `<button class="btn" disabled>Demain · ${h} h ${String(m).padStart(2, '0')}</button>`}
+  </div>`;
+}
+
+// ---------- Chasse de la semaine ----------
+function renderHunt() {
+  const el = $('#hunt'), h = state.hunt;
+  if (!el || !h?.card) return;
+  const c = h.card;
+  const d = Math.floor(h.endsIn / 86_400_000), hr = Math.floor(h.endsIn / 3_600_000) % 24;
+  const prize = `+${fmt(h.reward.pp)} ${coinIcon('pokepieces', true)} et ${h.reward.gold} booster doré`;
+  el.innerHTML = `<div class="hunt-box${h.winner ? ' hunt-done' : ''}">
+    <button class="hunt-card" data-action="zoom-hunt" title="Voir la carte">${cardHTML(c, { low: true })}</button>
+    <div class="hunt-text"><small>🎯 CHASSE DE LA SEMAINE</small><b>${esc(c.name)}</b>
+      <span>${esc(c.setName)} · ${esc(c.classLabel)} · environ 1 booster sur ${fmt(Math.round(1 / c.odds))}</span>
+      ${h.winner ? `<span class="hunt-win">🏆 Trouvée par <a class="plink" href="#/profil/${h.winner.id}">${esc(h.winner.name)}</a> · nouvelle chasse lundi</span>`
+        : `<span>La première personne qui la tire gagne <b>${prize}</b> · fin dans ${d} j ${hr} h</span>`}
+      ${h.previous ? `<small class="hunt-prev">Semaine dernière : ${esc(h.previous.card.name)} · ${h.previous.winner ? `trouvée par ${esc(h.previous.winner.name)}` : 'personne ne l\'a eue'}</small>` : ''}
+    </div>
+    ${h.winner ? '' : `<button class="btn btn-holo" data-action="go-booster" data-set="${esc(c.setId)}">🎴 Chasser</button>`}
   </div>`;
 }
 
@@ -766,6 +786,7 @@ async function viewProfile(id) {
       <div class="ph-info">
         <h1>${esc(p.name)} ${p.isAdmin ? '<span class="cls cls-UR">admin</span>' : ''}${p.badge ? ` ${badgeHTML(p.badge, p.badgeColor)}` : ''}</h1>
         <p class="sub">Membre depuis le ${since}${cu.type ? ` · <span class="ph-type">${TYPE_EMOJI[cu.type] || ''} Type ${esc(cu.type)}</span>` : ''}</p>
+        ${p.huntsWon || p.godPacks ? `<p class="ph-trophies">${p.godPacks ? `<span class="trophy trophy-god">🌟 ${p.godPacks} god pack${p.godPacks > 1 ? 's' : ''}</span>` : ''}${p.huntsWon ? `<span class="trophy trophy-hunt">🎯 ${p.huntsWon} chasse${p.huntsWon > 1 ? 's' : ''} gagnée${p.huntsWon > 1 ? 's' : ''}</span>` : ''}</p>` : ''}
         ${cu.bio ? `<p class="ph-bio">${esc(cu.bio)}</p>` : ''}
         ${p.badgeNote ? `<p class="badge-note"${p.badgeColor ? ` style="--fc:${esc(p.badgeColor)}"` : ''}>⚠️ ${esc(p.badgeNote)}</p>` : ''}
         <div class="ph-actions">
@@ -796,6 +817,7 @@ async function viewProfile(id) {
       <div><b>${fmt(p.totalCards)}</b><span>cartes en tout</span></div>
       <div class="${p.badge ? 'stat-flag' : ''}"><b>${fmt(p.packs)}</b><span>boosters ouverts</span></div>
       <div><b>${fmt(p.trades)}</b><span>échanges</span></div>
+      ${luckTile(p.luck, p.luckMin)}
     </div>
     <h2>⭐ ${p.isMe ? 'Ma vitrine' : 'Sa vitrine'} <small class="muted">${p.showcase.length}/6</small></h2>
     <div class="vitrine">${p.showcase.map(c => `<button data-action="zoom-profile" data-id="${esc(c.id)}">${cardHTML(c)}</button>`).join('')
@@ -805,6 +827,19 @@ async function viewProfile(id) {
       || `<p class="empty">${p.isMe ? 'Ouvre une carte et touche « ❤️ Ajouter à ma wishlist » pour la rechercher.' : 'Wishlist vide.'}</p>`}</div>
     <h2>✨ Derniers gros tirages</h2>
     <div class="grid">${p.pulls.map(c => `<button data-action="zoom-profile" data-id="${esc(c.id)}">${cardHTML(c, { low: true })}</button>`).join('') || '<p class="empty">Pas encore de grosse carte.</p>'}</div>`;
+}
+
+// Indice de chance : grosses cartes obtenues / attendues avec les vrais taux
+const pct = x => `${Math.round(x * 100)} %`;
+const lucky = x => Math.round(x * 100) >= 100; // 99,6 % s'affiche 100 % : trèfle, pas tombe
+const dec = x => x.toFixed(1).replace('.', ',');
+function luckTile(L, min) {
+  if (!L || L.luck === null || L.packs < min) {
+    return `<div class="luck-tile"><b>🍀 ?</b><span>Indice de chance : encore ${fmt(Math.max(1, min - (L?.packs || 0)))} boosters à ouvrir</span></div>`;
+  }
+  return `<div class="luck-tile ${lucky(L.luck) ? 'lucky' : 'cursed'}" title="Sur ${fmt(L.packs)} boosters (sans les dorés ni celui du jour)">
+    <b>${lucky(L.luck) ? '🍀' : '🪦'} ${pct(L.luck)}</b>
+    <span>chance · ${fmt(L.ultra)} ultra rares pour ${dec(L.ultraExpected)} attendues${L.topExpected >= 0.5 ? ` · ${fmt(L.top)} SIR / hyper rares pour ${dec(L.topExpected)}` : ''}</span></div>`;
 }
 
 // ---------- Missions, succès, série de connexion ----------
@@ -960,14 +995,17 @@ function drawPicked(k) {
 // ---------- Classement ----------
 async function viewBoard() {
   const v = $('#view');
-  v.innerHTML = '<h1>Classement</h1><p class="sub">Les plus riches et les meilleurs collectionneurs.</p><div class="boards" id="boards"></div>';
-  const { coins, cards } = await api('/api/leaderboard');
+  v.innerHTML = '<h1>Classement</h1><p class="sub">Les meilleurs collectionneurs et les plus chanceux.</p><div class="boards" id="boards"></div>';
+  const { coins, cards, luck = [], luckMin = 30 } = await api('/api/leaderboard');
   const list = (rows, val) => rows.length ? rows.map((r, i) => `
     <a class="row" href="${r.id ? `#/profil/${r.id}` : `#/classement`}"><span class="rank">${i + 1}</span>${avatarHTML(r)}<span class="name">${esc(r.name)}</span><span class="val">${val(r)}</span></a>`).join('')
     : '<p class="empty">Personne pour l\'instant.</p>';
   $('#boards').innerHTML = `
     ${coins ? `<section class="board"><h2>💰 Les plus riches du casino</h2>${list(coins, r => `${coinIcon('coins')}${fmt(r.coins)}`)}</section>` : ''}
-    <section class="board"><h2>📚 Collectionneurs</h2>${list(cards, r => `${fmt(r.distinct_cards)} cartes`)}</section>`;
+    <section class="board"><h2>📚 Collectionneurs</h2>${list(cards, r => `${fmt(r.distinct_cards)} cartes`)}</section>
+    <section class="board"><h2>🍀 Les plus chanceux</h2>
+      <p class="small muted board-note">Ultra rares obtenues par rapport à celles attendues avec les vrais taux · ${luckMin} boosters minimum · 100 % = chance normale</p>
+      ${list(luck, r => `<span title="${fmt(r.ultra)} ultra rares pour ${dec(r.ultraExpected)} attendues sur ${fmt(r.packs)} boosters">${lucky(r.luck) ? '🍀' : '🪦'} ${pct(r.luck)}</span>`)}</section>`;
 }
 
 // ---------- Ouverture d'un booster ----------
@@ -993,7 +1031,14 @@ async function openPack(setId, free = false, count = 1, extra = {}) {
   const multi = count > 1;
   for (const c of result.packs.flat()) c.mine = true; // cartes que je viens d'obtenir (vitrine possible)
   opening = { set, pack, packs: result.packs, cards: multi ? result.packs.flat() : result.cards, i: 0, revealed: false, setId, multi,
-              freeUsed: result.freeUsed, paid: result.paid, special: theme ? 'theme' : extra.gold ? 'gold' : null };
+              freeUsed: result.freeUsed, paid: result.paid, special: theme ? 'theme' : extra.gold ? 'gold' : null,
+              god: result.packs.map(p => p.length > 0 && p.every(c => c.god)) };
+  const hunted = result.packs.flat().find(c => c.hunt);
+  if (hunted) {
+    opening.hunted = hunted;
+    if (state.hunt) state.hunt.winner = { id: state.me.id, name: state.me.name, avatar: state.me.avatar };
+    renderHunt();
+  }
 
   ov.hidden = false;
   ov.className = 'opening';
@@ -1018,6 +1063,8 @@ function tear() {
   pack.dataset.busy = 1;
   pack.classList.add('shake');
   $('.opening-hint', ov).textContent = '';
+  // God pack : tout le fond s'illumine dès l'ouverture
+  if (opening.god.some(Boolean)) { ov.classList.add('god'); setTimeout(confetti, 700); setTimeout(confetti, 1300); }
   setTimeout(() => { pack.classList.remove('shake'); pack.classList.add('torn'); }, 450);
   setTimeout(() => {
     pack.remove();
@@ -1033,6 +1080,7 @@ function dealCard() {
   ov.classList.remove('rare', 'ultra');
   const glow = c.tier === 'X' || c.tier === 'H' ? `glow-${c.tier}` : '';
   $('.opening-stage', ov).innerHTML = `
+    ${opening.god[0] ? '<div class="god-banner">🌟 GOD PACK 🌟</div>' : ''}
     <div class="counter">${opening.i + 1} / ${opening.cards.length}</div>
     <div class="flip enter ${glow} tier-${c.tier}" data-action="flip">
       <div class="back"></div>
@@ -1048,7 +1096,7 @@ function flip() {
     opening.revealed = true;
     el.classList.remove('enter');
     el.classList.add('revealed');
-    $('.opening-hint', ov).innerHTML = `${esc(c.name)} · <span class="tier-tag tier-${c.tier}">${TIER[c.tier]}</span>${c.isNew ? ' · <b>Nouvelle !</b>' : ''}`;
+    $('.opening-hint', ov).innerHTML = `${esc(c.name)} · <span class="tier-tag tier-${c.tier}">${TIER[c.tier]}</span>${c.isNew ? ' · <b>Nouvelle !</b>' : ''}${c.hunt ? huntWinText() : ''}`;
     if (c.tier === 'H') ov.classList.add('rare');
     if (c.tier === 'X') { ov.classList.add('rare', 'ultra'); setTimeout(confetti, 350); }
     return;
@@ -1068,8 +1116,15 @@ function showRecap() {
   recap.innerHTML = opening.cards.map(c => `<div data-action="zoom-card" data-id="${esc(c.id)}">${cardHTML(c, { isNew: c.isNew })}</div>`).join('');
   $('.opening-stage', ov).after(recap);
   const news = opening.cards.filter(c => c.isNew).length;
-  $('.opening-hint', ov).textContent = news ? `${news} nouvelle${news > 1 ? 's' : ''} carte${news > 1 ? 's' : ''} dans ton classeur` : 'Que des doubles cette fois';
+  $('.opening-hint', ov).innerHTML = (opening.god[0] ? '<div class="god-banner">🌟 GOD PACK 🌟</div>' : '')
+    + esc(news ? `${news} nouvelle${news > 1 ? 's' : ''} carte${news > 1 ? 's' : ''} dans ton classeur` : 'Que des doubles cette fois')
+    + (opening.hunted ? huntWinText() : '');
   renderAgain();
+}
+
+function huntWinText() {
+  const r = state.hunt?.reward || { pp: 2000, gold: 1 };
+  return `<span class="hunt-won-tag">🎯 Carte de la chasse trouvée ! +${fmt(r.pp)} Poképièces et ${r.gold} booster doré</span>`;
 }
 
 // ---------- Récap d'une ouverture x10 ----------
@@ -1093,6 +1148,8 @@ function showMulti() {
   const recap = document.createElement('div');
   recap.className = 'recap multi-recap';
   recap.innerHTML = `
+    ${opening.god.some(Boolean) ? `<div class="god-banner">🌟 GOD PACK ! <small>booster ${opening.god.map((g, i) => (g ? i + 1 : 0)).filter(Boolean).join(', ')}</small></div>` : ''}
+    ${opening.hunted ? `<p class="hunt-won">${huntWinText()}</p>` : ''}
     <div class="multi-head">
       <b>${opening.packs.length} boosters · ${all.length} cartes</b>
       <span>${news} nouvelle${news > 1 ? 's' : ''} carte${news > 1 ? 's' : ''} dans ton classeur${opening.freeUsed ? ` · 🎁 ${opening.freeUsed} gratuit${opening.freeUsed > 1 ? 's' : ''}` : ''}</span>
@@ -1102,7 +1159,7 @@ function showMulti() {
     <div class="multi-best">${[...best.values()].map(({ c, n }) => `
       <div data-action="zoom-card" data-id="${esc(c.id)}">${cardHTML(c, { isNew: c.isNew, qty: n })}</div>`).join('') || '<p class="empty">Pas de holo cette fois…</p>'}</div>
     <details class="multi-all"><summary>Voir les ${all.length} cartes, booster par booster</summary>
-      ${opening.packs.map((p, i) => `<div class="multi-pack"><small>Booster ${i + 1}</small><div class="multi-row">${p.map(c =>
+      ${opening.packs.map((p, i) => `<div class="multi-pack${opening.god[i] ? ' god' : ''}"><small>Booster ${i + 1}${opening.god[i] ? ' · 🌟 GOD PACK' : ''}</small><div class="multi-row">${p.map(c =>
         `<div data-action="zoom-card" data-id="${esc(c.id)}">${cardHTML(c, { isNew: c.isNew })}</div>`).join('')}</div></div>`).join('')}
     </details>`;
   $('.opening-stage', ov).after(recap);
@@ -1360,6 +1417,7 @@ document.addEventListener('click', async e => {
   if (a === 'ext-show') { state.ext.show = el.dataset.k; return viewExtensions(); }
   if (a === 'ext-sort') { state.ext.sort = el.dataset.k; return viewExtensions(); }
   if (a === 'zoom-feed') return showZoom(state.feed[Number(el.dataset.i)]);
+  if (a === 'zoom-hunt') return state.hunt?.card && showZoom(state.hunt.card);
   if (a === 'zoom') return showZoom(state.binderCards.find(c => c.id === el.dataset.id));
   if (a === 'binder-set') { state.binderSet = el.dataset.set; return viewBinder(); }
   if (a === 'filter') { state.filter = el.dataset.filter; return drawBinder(); }

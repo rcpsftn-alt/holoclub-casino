@@ -17,6 +17,7 @@ import {
 } from './economy.js';
 import {
   PITY_MAX, PITY_CLASSES, PITY_RESET, GOLD_LAST_SLOT, GOLD_FALLBACK, STREAK_REWARDS,
+  GOD_PACK_ONE_IN, GOD_SLOT, GOD_LAST_SLOT, GOD_FALLBACK, HUNT_REWARD, HUNT_CLASSES, HUNT_ODDS, LUCK_MIN_PACKS,
   DAILY_MISSIONS, DAILY_BONUS, WEEKLY_MISSIONS, WEEKLY_BONUS, ACHIEVEMENTS,
   THEME_SLOTS, THEME_MIN_CARDS, THEME_POKEMON,
 } from './progression.js';
@@ -32,6 +33,9 @@ const CLIENT_ID = process.env.DISCORD_CLIENT_ID || '';
 const CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || '';
 const BOT_SECRET = process.env.BOT_SECRET || '';
 const WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL || '';
+// Annonces du bot HoloClub (god packs, chasse de la semaine) dans un salon Discord
+const DISCORD_TOKEN = process.env.DISCORD_TOKEN || '';
+const ANNOUNCE_CHANNEL = process.env.DISCORD_ANNOUNCE_CHANNEL || '';
 const DEV_LOGIN = process.env.DEV_LOGIN === '1';
 // Comptes admin (identifiants Discord séparés par des virgules) : panneau Admin du site
 const ADMINS = new Set((process.env.ADMIN_DISCORD_IDS || '').split(',').map(s => s.trim()).filter(Boolean));
@@ -40,6 +44,8 @@ const SESSION_DAYS = 30;
 // Adresse de retour Discord. Par défaut <PUBLIC_URL>/auth/callback ; avec l'adresse fixe
 // (pages/callback.html sur GitHub Pages), elle ne change plus quand le tunnel change d'adresse.
 const OAUTH_REDIRECT = process.env.OAUTH_REDIRECT_URI || `${PUBLIC_URL}/auth/callback`;
+// Lien à donner aux joueurs : l'adresse fixe si elle existe (elle ne change pas avec le tunnel)
+const SHARE_URL = process.env.OAUTH_REDIRECT_URI ? process.env.OAUTH_REDIRECT_URI.replace(/callback\.html$/, '') : PUBLIC_URL;
 // Casino externe (bot Lecaz) : ses jetons sont les CasinoCoins. Sans ces deux variables,
 // le site garde ses propres CasinoCoins (colonne users.coins) comme avant.
 const LECAZ_URL = (process.env.LECAZ_URL || '').replace(/\/$/, '');
@@ -132,6 +138,21 @@ const THEMES = [...new Set(THEME_POKEMON)].map(name => {
   return { name, cards, pools, slots: THEME_SLOTS, size: THEME_SLOTS.length };
 }).filter(t => t.cards.length >= THEME_MIN_CARDS);
 console.log(`Booster du jour : ${THEMES.length} Pokémon possibles`);
+
+// Indice de chance : nombre moyen de grosses cartes (ultra rare ou mieux) et de très grosses (SIR, hyper rare, RGB)
+// par booster de chaque extension, avec les mêmes taux que le tirage
+const LUCK_TOP = new Set(['SIR', 'HR', 'RGB']);
+const EXPECT = new Map();
+for (const s of [...SET.values(), MYSTERY_SET]) {
+  let x = 0, top = 0;
+  for (const sl of s.pack.slots) {
+    for (const [k, p] of Object.entries(slotOdds(sl, POOLS.get(s.id), s.pack.fixed))) {
+      if (CLASS_TIER[k] === 'X') x += p;
+      if (LUCK_TOP.has(k)) top += p;
+    }
+  }
+  EXPECT.set(s.id, { x, top });
+}
 
 // ---------- Base de données ----------
 fs.mkdirSync(path.join(ROOT, 'data'), { recursive: true });
@@ -234,6 +255,19 @@ db.exec(`
     created_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, card_id)
   );
+  CREATE TABLE IF NOT EXISTS hunts (
+    week TEXT PRIMARY KEY,
+    card_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    winner_id INTEGER REFERENCES users(id),
+    won_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS god_packs (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    set_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS admin_log (
     id INTEGER PRIMARY KEY,
     admin_id INTEGER NOT NULL REFERENCES users(id),
@@ -303,6 +337,14 @@ const q = {
   ownedDoubles: db.prepare('SELECT card_id, qty FROM owned WHERE user_id = ? AND qty > 1'),
   setQty: db.prepare('UPDATE owned SET qty = ? WHERE user_id = ? AND card_id = ?'),
   insertPull: db.prepare('INSERT INTO pulls (user_id, card_id, created_at) VALUES (?, ?, ?)'),
+  huntGet: db.prepare('SELECT * FROM hunts WHERE week = ?'),
+  huntInsert: db.prepare('INSERT OR IGNORE INTO hunts (week, card_id, created_at) VALUES (?, ?, ?)'),
+  huntWin: db.prepare('UPDATE hunts SET winner_id = ?, won_at = ? WHERE week = ? AND winner_id IS NULL'),
+  huntsWon: db.prepare('SELECT COUNT(*) AS n FROM hunts WHERE winner_id = ?'),
+  insertGod: db.prepare('INSERT INTO god_packs (user_id, set_id, created_at) VALUES (?, ?, ?)'),
+  godCount: db.prepare('SELECT COUNT(*) AS n FROM god_packs WHERE user_id = ?'),
+  opensAfter: db.prepare('SELECT id, set_id, count, free_used, paid_pp, cards FROM opens WHERE user_id = ? AND id > ? ORDER BY id'),
+  allUsers: db.prepare('SELECT id, name, avatar FROM users'),
   feed: db.prepare(`SELECT p.card_id, p.created_at, u.name, u.id AS uid FROM pulls p JOIN users u ON u.id = p.user_id
                     ORDER BY p.id DESC LIMIT 20`),
   topCoins: db.prepare('SELECT id, name, avatar, discord_id, coins FROM users ORDER BY coins DESC LIMIT 10'),
@@ -521,6 +563,48 @@ function announce(user, cards) {
   }).catch(e => console.warn('Webhook Discord :', e.message));
 }
 
+// ---------- Annonces du bot HoloClub (god packs, chasse) ----------
+function discordPost(payload) {
+  if (!DISCORD_TOKEN || !/^\d{5,25}$/.test(ANNOUNCE_CHANNEL)) {
+    console.log('Annonce Discord (salon non réglé, pas envoyée) :', payload.content);
+    return;
+  }
+  fetch(`https://discord.com/api/v10/channels/${ANNOUNCE_CHANNEL}/messages`, {
+    method: 'POST',
+    headers: { authorization: `Bot ${DISCORD_TOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).then(r => { if (!r.ok) r.text().then(t => console.warn('Annonce Discord refusée :', r.status, t.slice(0, 200))); })
+    .catch(e => console.warn('Annonce Discord :', e.message));
+}
+
+const RANK = ['RGB', 'HR', 'SIR', 'SH', 'IR', 'UR', 'PIKA', 'H1', 'RH', 'R', 'U', 'C'];
+function announceSpecial(user, packs, setName) {
+  for (const p of packs) {
+    if (!p.length || !p.every(c => c.god)) continue;
+    const best = [...p].sort((a, b) => RANK.indexOf(a.cls) - RANK.indexOf(b.cls)).slice(0, 4);
+    const name = setName || p[0].setName;
+    discordPost({
+      content: `@everyone 🌟 **GOD PACK !** **${user.name}** vient d'ouvrir un god pack **${name}** sur HoloClub ! (1 booster sur ${GOD_PACK_ONE_IN.toLocaleString('fr-FR')})`,
+      // Plusieurs embeds avec le même lien = une galerie de 4 images dans un seul message
+      embeds: best.map((c, i) => ({
+        url: SHARE_URL,
+        ...(i === 0 ? { title: `🌟 God pack de ${user.name}`, color: 0xffd700,
+          description: p.map(c => `• **${c.name}** · ${c.classLabel}`).join('\n') } : {}),
+        image: { url: `${c.image}/high.webp` },
+      })),
+      allowed_mentions: { parse: ['everyone'] },
+    });
+  }
+  const found = packs.flat().find(c => c.hunt);
+  if (found) {
+    discordPost({
+      content: `🎯 **${user.name}** a trouvé la carte de la chasse de la semaine : **${found.name}** (${found.setName}) ! +${HUNT_REWARD.pp.toLocaleString('fr-FR')} Poképièces et ${HUNT_REWARD.gold} booster doré.`,
+      embeds: [{ title: `🎯 ${found.name}`, url: SHARE_URL, color: 0xff6b6b, image: { url: `${found.image}/high.webp` } }],
+      allowed_mentions: { parse: [] },
+    });
+  }
+}
+
 // ---------- HTTP ----------
 function send(res, status, body, headers = {}) {
   const isJson = typeof body !== 'string' && !Buffer.isBuffer(body);
@@ -620,6 +704,67 @@ function pickWeighted(pools, weights, fallback) {
   return pickFrom(pools, fallback);
 }
 
+// Carte d'un god pack : poids simples, sans taux fixe (sinon une hyper rare resterait à 1/400)
+function pickGod(pools, weights) {
+  const odds = slotOdds(weights, pools, {});
+  if (!Object.keys(odds).every(k => k in weights)) return pickFrom(pools, GOD_FALLBACK);
+  let r = crypto.randomInt(1_000_000) / 1_000_000;
+  for (const [k, p] of Object.entries(odds)) { if (r < p) return pools[k][crypto.randomInt(pools[k].length)]; r -= p; }
+  return pickFrom(pools, GOD_FALLBACK);
+}
+
+// ---------- Chasse de la semaine ----------
+// Une ultra rare / illustration rare / chromatique tirée au sort chaque lundi (heure de Paris).
+function currentHunt() {
+  const week = weekStartKey();
+  let h = q.huntGet.get(week);
+  if (h) return h;
+  const pool = [...CARD.values()].filter(c => HUNT_CLASSES.includes(c.cls) && !c.noImage && c.odds >= HUNT_ODDS[0] && c.odds <= HUNT_ODDS[1]);
+  if (!pool.length) return null;
+  const c = pool[crypto.randomInt(pool.length)];
+  if (q.huntInsert.run(week, c.id, Date.now()).changes === 1) {
+    const set = SET.get(c.setId);
+    discordPost({
+      content: `🎯 **Nouvelle chasse de la semaine !** La première personne qui tire **${c.name}** (${set.name}) sur HoloClub gagne **${HUNT_REWARD.pp.toLocaleString('fr-FR')} Poképièces** et **${HUNT_REWARD.gold} booster doré** !`,
+      embeds: [{ title: `🎯 ${c.name} · ${set.name}`, url: SHARE_URL, color: 0xff6b6b, image: { url: `${c.image}/high.webp` },
+        footer: { text: `Environ 1 booster sur ${Math.round(1 / c.odds).toLocaleString('fr-FR')} · jusqu'à dimanche minuit` } }],
+      allowed_mentions: { parse: [] },
+    });
+  }
+  return q.huntGet.get(week);
+}
+// Appelé dans la transaction du tirage : la prime ne part qu'une fois (UPDATE ... WHERE winner_id IS NULL)
+function winHunt(userId, hunt, c) {
+  if (!hunt || hunt.winner_id || c.id !== hunt.card_id) return false;
+  if (q.huntWin.run(userId, Date.now(), hunt.week).changes !== 1) return false;
+  grant(userId, HUNT_REWARD, `chasse:${hunt.week}`);
+  hunt.winner_id = userId;
+  return true;
+}
+setInterval(() => { try { currentHunt(); } catch (e) { console.warn('Chasse :', e.message); } }, 10 * 60_000).unref();
+
+// ---------- Indice de chance (calcul incrémental depuis le journal des ouvertures) ----------
+const luckCache = new Map();
+function luckOf(userId) {
+  const e = luckCache.get(userId) || { last: 0, packs: 0, x: 0, xExp: 0, top: 0, topExp: 0 };
+  for (const o of q.opensAfter.all(userId, e.last)) {
+    e.last = o.id;
+    const ex = EXPECT.get(o.set_id);
+    if (!ex || !o.cards || (!o.free_used && !o.paid_pp)) continue; // booster doré, du jour, anciens sans détail
+    let ids;
+    try { ids = JSON.parse(o.cards).flat(); } catch { continue; }
+    e.packs += o.count; e.xExp += ex.x * o.count; e.topExp += ex.top * o.count;
+    for (const id of ids) {
+      const c = CARD.get(id);
+      if (!c) continue;
+      if (c.tier === 'X') e.x++;
+      if (LUCK_TOP.has(c.cls)) e.top++;
+    }
+  }
+  luckCache.set(userId, e);
+  return { packs: e.packs, ultra: e.x, ultraExpected: e.xExp, top: e.top, topExpected: e.topExp, luck: e.xExp > 0 ? e.x / e.xExp : null };
+}
+
 // ---------- Missions et succès : progression calculée à partir de l'historique ----------
 function periodStats(userId, since) {
   let packs = 0, holo = 0, ultra = 0;
@@ -694,8 +839,15 @@ function drawAndGive(userId, set, count, lastSlot = null) {
   let hit = set.pack.slots.findLastIndex(sl => Object.keys(sl).filter(k => sl[k] > 0).length > 1);
   if (hit < 0) hit = set.pack.slots.length - 1;
   const packs = [];
+  const hunt = q.huntGet.get(weekStartKey()); // créée hors transaction (currentHunt) pour ne pas annoncer une chasse annulée
   for (let i = 0; i < count; i++) {
-    const cards = drawPack(set.pack, pools); // dans l'ordre : le hit sort en dernier
+    let cards = drawPack(set.pack, pools); // dans l'ordre : le hit sort en dernier
+    // God pack : toutes les cartes remplacées par des holos ou mieux (jamais dans un booster doré)
+    const god = !lastSlot && crypto.randomInt(GOD_PACK_ONE_IN) === 0;
+    if (god) {
+      cards = cards.map((_, j) => pickGod(pools, j === cards.length - 1 ? GOD_LAST_SLOT : GOD_SLOT));
+      q.insertGod.run(userId, set.id, Date.now());
+    }
     if (lastSlot) cards[hit] = pickWeighted(pools, lastSlot, GOLD_FALLBACK);
     if (pity + 1 >= PITY_MAX && !cards.some(c => PITY_RESET.has(c.cls))) cards[hit] = pickFrom(pools, PITY_CLASSES);
     pity = cards.some(c => PITY_RESET.has(c.cls)) || pity + 1 >= PITY_MAX ? 0 : pity + 1;
@@ -703,7 +855,8 @@ function drawAndGive(userId, set, count, lastSlot = null) {
     for (const c of cards) {
       q.addCard.run(userId, c.id);
       if (c.tier === 'X') q.insertPull.run(userId, c.id, Date.now());
-      out.push(cardOut(c, { isNew: !before.has(c.id) }));
+      const found = winHunt(userId, hunt, c);
+      out.push(cardOut(c, { isNew: !before.has(c.id), ...(god ? { god: true } : {}), ...(found ? { hunt: true } : {}) }));
       before.add(c.id);
     }
     packs.push(out);
@@ -712,9 +865,10 @@ function drawAndGive(userId, set, count, lastSlot = null) {
   return packs;
 }
 
-function finishOpen(u, res, result) {
+function finishOpen(u, res, result, setName = '') {
   notify(u.id);
   announce(u, result.packs.flat());
+  announceSpecial(u, result.packs, setName);
   send(res, 200, result);
 }
 
@@ -738,10 +892,11 @@ function openTheme(u, res) {
     q.setThemeLast.run(today, u.id);
     const before = new Set(q.ownedAll.all(u.id).map(r => r.card_id));
     const cards = t.slots.map(slot => pickWeighted(t.pools, slot, ['RH', 'H1', 'UR', 'IR', 'R', 'U', 'C', 'PIKA', 'SIR', 'HR', 'SH']));
+    const hunt = q.huntGet.get(weekStartKey());
     const out = cards.map(c => {
       q.addCard.run(u.id, c.id);
       if (c.tier === 'X') q.insertPull.run(u.id, c.id, Date.now());
-      const o = cardOut(c, { isNew: !before.has(c.id) });
+      const o = cardOut(c, { isNew: !before.has(c.id), ...(winHunt(u.id, hunt, c) ? { hunt: true } : {}) });
       before.add(c.id);
       return o;
     });
@@ -749,7 +904,7 @@ function openTheme(u, res) {
     const after = q.userById.get(u.id);
     return { packs: [out], cards: out, theme: t.name, pokepieces: after.pokepieces, ...freePacksOf(after), ...publicUser(after) };
   });
-  finishOpen(u, res, result);
+  finishOpen(u, res, result, `Booster du jour ${t.name}`);
 }
 
 // Collection de quelqu'un d'autre (?user=id) en lecture seule, sinon la sienne
@@ -992,6 +1147,7 @@ const routes = {
     if (!set) throw new HttpError(400, 'Extension inconnue');
     if (body.gold) return openGold(u, set, res);
 
+    currentHunt(); // crée la chasse de la semaine si besoin, avant la transaction
     // count = 1 ou 10. Avec free, on utilise d'abord les boosters gratuits, le reste est payé en Poképièces.
     const count = body.count === 10 ? 10 : 1;
     const result = tx(() => {
@@ -1018,7 +1174,25 @@ const routes = {
     });
     notify(u.id);
     announce(u, result.packs.flat());
+    announceSpecial(u, result.packs, set.name);
     send(res, 200, result);
+  },
+
+  // Chasse de la semaine
+  'GET /api/hunt': (req, res) => {
+    requireUser(req);
+    const h = currentHunt();
+    if (!h) return send(res, 200, null);
+    const c = CARD.get(h.card_id);
+    const w = h.winner_id && q.userById.get(h.winner_id);
+    const prev = q.huntGet.get(addDays(h.week, -7));
+    const pc = prev && CARD.get(prev.card_id), pw = prev?.winner_id && q.userById.get(prev.winner_id);
+    send(res, 200, {
+      week: h.week, endsIn: parisMidnight(addDays(h.week, 7)) - Date.now(), reward: HUNT_REWARD,
+      card: c ? cardOut(c) : null,
+      winner: w ? { id: w.id, name: w.name, avatar: w.avatar, at: h.won_at } : null,
+      previous: pc ? { card: cardOut(pc), winner: pw ? { id: pw.id, name: pw.name } : null } : null,
+    });
   },
 
   // Booster du jour (un seul Pokémon, toutes extensions) : infos pour la boutique
@@ -1251,6 +1425,7 @@ const routes = {
       distinctCards: st.distinct_cards, totalCards: st.total_cards, packs: st.packs + u.packs_bonus, trades: st.trades,
       badge: u.badge || null, badgeNote: u.badge_note || null, badgeColor: u.badge_color || null,
       custom: profileOf(u),
+      luck: luckOf(u.id), luckMin: LUCK_MIN_PACKS, huntsWon: q.huntsWon.get(u.id).n, godPacks: q.godCount.get(u.id).n,
       completion: st.distinct_cards / total, catalogSize: total,
       showcase: showcaseOf(u.id),
       wishlist: q.wishOf.all(u.id).slice(0, 30).map(r => CARD.get(r.card_id) && cardOut(CARD.get(r.card_id))).filter(Boolean),
@@ -1450,7 +1625,9 @@ const routes = {
 
   'GET /api/leaderboard': (req, res) => {
     // Avec Lecaz, le classement des riches est celui du casino (/classement sur Discord)
-    send(res, 200, { coins: LECAZ ? null : q.topCoins.all(), cards: q.topCards.all() });
+    const luck = q.allUsers.all().map(r => ({ ...r, ...luckOf(r.id) }))
+      .filter(r => r.packs >= LUCK_MIN_PACKS && r.luck !== null).sort((a, b) => b.luck - a.luck);
+    send(res, 200, { coins: LECAZ ? null : q.topCoins.all(), cards: q.topCards.all(), luck, luckMin: LUCK_MIN_PACKS });
   },
 
   'GET /api/feed': (req, res) => {

@@ -10,6 +10,21 @@ export const PITY_RESET = new Set(['HR', 'RGB']); // tirer une de ces raretés r
 
 // Booster doré : dernière carte Ultra rare ou mieux, garantie
 export const GOLD_LAST_SLOT = { UR: 50, IR: 30, SIR: 12, HR: 6, SH: 2 };
+
+// God pack : 1 booster sur 2 000 ne contient que des holos ou mieux, avec une très grosse carte à la fin
+// (poids simples ici : pas de taux fixe 1/400 pour les hyper rares dans un god pack)
+export const GOD_PACK_ONE_IN = 2000;
+export const GOD_SLOT = { IR: 40, UR: 30, SH: 12, H1: 10, SIR: 6, HR: 2 };
+export const GOD_LAST_SLOT = { SIR: 55, HR: 30, UR: 15 };
+export const GOD_FALLBACK = ['SIR', 'HR', 'UR', 'IR', 'SH', 'H1', 'RH', 'PIKA', 'R', 'U', 'C'];
+
+// Chasse de la semaine : une carte tirée au sort chaque lundi, le premier qui l'obtient gagne la prime
+export const HUNT_REWARD = { pp: 2000, gold: 1 };
+export const HUNT_CLASSES = ['UR', 'IR', 'SH'];
+export const HUNT_ODDS = [1 / 900, 1 / 120]; // chance de l'avoir dans un booster : ni introuvable, ni trop facile
+
+// Indice de chance : grosses cartes obtenues / attendues (boosters payés ou gratuits, pas les dorés ni celui du jour)
+export const LUCK_MIN_PACKS = 30;
 export const GOLD_FALLBACK = ['UR', 'IR', 'SIR', 'HR', 'SH', 'H1', 'RH', 'R'];
 
 // Série de connexion : 7 jours, la récompense grandit, le 7e jour donne un booster doré
