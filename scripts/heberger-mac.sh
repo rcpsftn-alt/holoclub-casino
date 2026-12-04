@@ -29,25 +29,32 @@ stop_all() {
   echo "Arrêt de HoloClub…"
   kill "${pids[@]}" 2>/dev/null
   wait 2>/dev/null
+  # Sans exit, la boucle de surveillance continuait et relançait un site orphelin
+  exit 0
 }
 trap stop_all EXIT INT TERM
 
-# 1. Tunnel Cloudflare
-: > "$LOGS/tunnel.log"
-"$CF" tunnel --no-autoupdate --url "http://localhost:$PORT" >> "$LOGS/tunnel.log" 2>&1 &
-pids+=($!)
-watch=($!)
-URL=""
-for _ in $(seq 60); do
-  URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$LOGS/tunnel.log" | head -1)
-  [ -n "$URL" ] && break
-  sleep 1
-done
-if [ -z "$URL" ]; then echo "Le tunnel n'a pas donné d'adresse (voir logs/tunnel.log)."; exit 1; fi
-sed -i '' -E "s#^PUBLIC_URL=.*#PUBLIC_URL=$URL#" .env
-echo "$URL" > "$LOGS/adresse.txt"
-# Met à jour l'adresse fixe (GitHub Pages) : les joueurs gardent toujours le même lien
-./scripts/publier-adresse.sh "$URL" >> "$LOGS/adresse-fixe.log" 2>&1 &
+# 1. Tunnel Cloudflare (relancé avec une nouvelle adresse si Cloudflare le supprime, ex. après une veille)
+TUNNEL_PID=""
+start_tunnel() {
+  : > "$LOGS/tunnel.log"
+  "$CF" tunnel --no-autoupdate --url "http://localhost:$PORT" >> "$LOGS/tunnel.log" 2>&1 &
+  TUNNEL_PID=$!
+  pids+=($TUNNEL_PID)
+  URL=""
+  for _ in $(seq 60); do
+    URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$LOGS/tunnel.log" | head -1)
+    [ -n "$URL" ] && break
+    sleep 1
+  done
+  [ -z "$URL" ] && return 1
+  sed -i '' -E "s#^PUBLIC_URL=.*#PUBLIC_URL=$URL#" .env
+  echo "$URL" > "$LOGS/adresse.txt"
+  # Met à jour l'adresse fixe (GitHub Pages) : les joueurs gardent toujours le même lien
+  ./scripts/publier-adresse.sh "$URL" >> "$LOGS/adresse-fixe.log" 2>&1 &
+}
+watch=()
+if ! start_tunnel; then echo "Le tunnel n'a pas donné d'adresse (voir logs/tunnel.log)."; exit 1; fi
 
 # 2. Site (relancé automatiquement s'il s'arrête : l'adresse du tunnel ne change pas)
 start_site() { (cd site && exec node server.js) >> "$LOGS/site.log" 2>&1 & SITE_PID=$!; pids+=($SITE_PID); }
@@ -88,16 +95,39 @@ echo "Journaux : $LOGS"
 echo ""
 
 # Le site est relancé s'il s'arrête (mise à jour du code : pkill -f "node server.js").
-# Si le tunnel ou le bot s'arrête, on arrête tout (pour ne pas rester à moitié en ligne).
+# Le tunnel est vérifié chaque minute : 3 échecs de suite (tunnel supprimé, veille…) = nouveau tunnel.
+# Si le bot s'arrête, on arrête tout (pour ne pas rester à moitié en ligne).
+restart_tunnel() {
+  echo "$(date '+%H:%M:%S') Tunnel injoignable, relance avec une nouvelle adresse…"
+  kill "$TUNNEL_PID" 2>/dev/null
+  wait "$TUNNEL_PID" 2>/dev/null
+  until start_tunnel; do
+    echo "$(date '+%H:%M:%S') Pas d'adresse, nouvel essai dans 30 s"
+    kill "$TUNNEL_PID" 2>/dev/null
+    sleep 30
+  done
+  # Le site lit PUBLIC_URL au démarrage : on le relance (la boucle ci-dessous s'en charge)
+  kill "$SITE_PID" 2>/dev/null
+  echo "$(date '+%H:%M:%S') Nouvelle adresse : $URL"
+  fails=0
+}
+fails=0
+tick=0
 while true; do
   if ! kill -0 "$SITE_PID" 2>/dev/null; then
     echo "$(date '+%H:%M:%S') Site arrêté, relance…"
     sleep 1
     start_site
   fi
-  for p in "${watch[@]}"; do
+  tick=$((tick + 1))
+  if [ $((tick % 20)) -eq 0 ]; then
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$URL/" 2>/dev/null)
+    if [ "$code" = "200" ]; then fails=0; else fails=$((fails + 1)); fi
+    if ! kill -0 "$TUNNEL_PID" 2>/dev/null || [ "$fails" -ge 3 ]; then restart_tunnel; fi
+  fi
+  for p in "${watch[@]+"${watch[@]}"}"; do
     if ! kill -0 "$p" 2>/dev/null; then
-      echo "Le tunnel ou le bot s'est arrêté (voir $LOGS)."
+      echo "Le bot s'est arrêté (voir $LOGS)."
       exit 1
     fi
   done
