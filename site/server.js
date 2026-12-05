@@ -638,7 +638,7 @@ function announceSpecial(user, packs, setName) {
     const best = [...p].sort((a, b) => RANK.indexOf(a.cls) - RANK.indexOf(b.cls)).slice(0, 4);
     const name = setName || p[0].setName;
     discordPost({
-      content: `@everyone 🌟 **GOD PACK !** **${user.name}** vient d'ouvrir un god pack **${name}** sur HoloClub ! (1 booster sur ${GOD_PACK_ONE_IN.toLocaleString('fr-FR')})`,
+      content: `🌟 **GOD PACK !** **${user.name}** vient d'ouvrir un god pack **${name}** sur HoloClub ! (1 booster sur ${GOD_PACK_ONE_IN.toLocaleString('fr-FR')})`,
       // Plusieurs embeds avec le même lien = une galerie de 4 images dans un seul message
       embeds: best.map((c, i) => ({
         url: SHARE_URL,
@@ -646,7 +646,7 @@ function announceSpecial(user, packs, setName) {
           description: p.map(c => `• **${c.name}** · ${c.classLabel}`).join('\n') } : {}),
         image: { url: `${c.image}/high.webp` },
       })),
-      allowed_mentions: { parse: ['everyone'] },
+      allowed_mentions: { parse: [] }, // aucune mention (pas de @everyone)
     });
   }
   const found = packs.flat().find(c => c.hunt);
