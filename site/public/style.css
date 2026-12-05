@@ -879,3 +879,8 @@ a.avatar-btn { display: inline-flex; }
 .btn-danger { background: linear-gradient(180deg, #ff7a8a, #e0455a); color: #fff; border-color: transparent; }
 .ask-trade { text-align: left; margin: -6px 0 18px; padding: 10px 12px; border-radius: 14px; background: #0006; max-height: 46vh; overflow: auto; }
 .ask-trade .tr-sides { margin-top: 0; }
+
+/* Limite de conversion sur 24 h */
+.convert-limit { margin: -4px 0 10px; font-size: 13px; color: var(--muted); }
+.convert-limit b { color: var(--text); }
+.convert-limit.over { color: #ff8a9a; }

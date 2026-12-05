@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  START_COINS, DAILY_COINS, START_POKE, DAILY_POKE, DAILY_COOLDOWN_MS, CONVERT_RATE, CONVERT_MIN,
+  START_COINS, DAILY_COINS, START_POKE, DAILY_POKE, DAILY_COOLDOWN_MS, CONVERT_RATE, CONVERT_MIN, CONVERT_DAY_MAX,
   FREE_PACK_EVERY_MS, FREE_PACK_MAX, FREE_PACK_START,
   SELL_VALUE, TIER_LABEL, CLASS_LABEL, CLASS_TIER, classFromRarity, classLabel, packFor, drawPack, pickCard, NO_REPEAT_TIERS, packStats, slotOdds, MYSTERY,
 } from './economy.js';
@@ -342,6 +342,8 @@ const q = {
                           ON CONFLICT (user_id, set_id) DO UPDATE SET n = n + excluded.n`),
   setPackUse: db.prepare('UPDATE set_packs SET n = n - ? WHERE user_id = ? AND set_id = ? AND n >= ?'),
   hasClaim: db.prepare('SELECT 1 FROM claims WHERE user_id = ? AND key = ? AND period = ?'),
+  convertsSince: db.prepare(`SELECT delta, created_at FROM ledger WHERE user_id = ? AND reason = 'conversion' AND currency = 'pp'
+                             AND created_at > ? ORDER BY created_at`),
   ledger: db.prepare('INSERT INTO ledger (user_id, delta, currency, reason, created_at) VALUES (?, ?, ?, ?, ?)'),
   session: db.prepare('SELECT user_id FROM sessions WHERE token = ? AND expires > ?'),
   insertSession: db.prepare('INSERT INTO sessions (token, user_id, expires) VALUES (?, ?, ?)'),
@@ -482,6 +484,27 @@ function setGiftFor(userId) {
   return g ? { key: g.key, setId: g.setId, setName: SET.get(g.setId).name, n: g.n, text: g.text } : null;
 }
 
+// Plafond de conversion : CONVERT_DAY_MAX CasinoCoins sur 24 h glissantes (compté depuis les Poképièces créditées)
+const CONVERT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const convertPending = new Map(); // conversions Lecaz en cours : le débit Lecaz est asynchrone, on réserve le montant
+function convertRoom(userId, now = Date.now()) {
+  const rows = q.convertsSince.all(userId, now - CONVERT_WINDOW_MS);
+  const used = rows.reduce((s, r) => s + r.delta * CONVERT_RATE, 0) + (convertPending.get(userId) || 0);
+  const left = Math.max(0, CONVERT_DAY_MAX - used);
+  // Moment où la plus ancienne conversion des 24 h sort de la fenêtre (de la place se libère)
+  const nextAt = left < CONVERT_DAY_MAX && rows.length ? rows[0].created_at + CONVERT_WINDOW_MS : null;
+  return { left, nextAt };
+}
+function checkConvertRoom(userId, spent) {
+  const { left, nextAt } = convertRoom(userId);
+  if (spent <= left) return;
+  const max = CONVERT_DAY_MAX.toLocaleString('fr-FR');
+  if (left >= CONVERT_MIN) throw new HttpError(400, `Limite de ${max} CasinoCoins convertis par 24 h : tu peux encore en convertir ${left.toLocaleString('fr-FR')}`);
+  const mins = nextAt ? Math.max(1, Math.ceil((nextAt - Date.now()) / 60_000)) : 0;
+  const wait = mins >= 60 ? `${Math.floor(mins / 60)} h ${String(mins % 60).padStart(2, '0')}` : `${mins} min`;
+  throw new HttpError(400, `Limite de ${max} CasinoCoins convertis par 24 h atteinte${nextAt ? ` : tu pourras reconvertir dans ${wait}` : ''}`);
+}
+
 function publicUser(u) {
   return {
     name: u.name,
@@ -498,6 +521,7 @@ function publicUser(u) {
     nextDaily: Math.max(0, u.last_daily + DAILY_COOLDOWN_MS - Date.now()),
     nextDailyPoke: Math.max(0, u.last_daily_poke + DAILY_COOLDOWN_MS - Date.now()),
     ...freePacksOf(u),
+    convertLeft: convertRoom(u.id).left, convertMax: CONVERT_DAY_MAX,
   };
 }
 
@@ -1181,7 +1205,7 @@ const routes = {
     const u = currentUser(req);
     const owned = new Set(u ? q.ownedAll.all(u.id).map(r => r.card_id) : []);
     send(res, 200, {
-      convert: { rate: CONVERT_RATE, min: CONVERT_MIN },
+      convert: { rate: CONVERT_RATE, min: CONVERT_MIN, max: CONVERT_DAY_MAX },
       dailyPoke: DAILY_POKE,
       favorites: u ? q.favsOf.all(u.id).map(r => r.set_id).filter(id => SET.has(id)) : [],
       mystery: {
@@ -1453,6 +1477,7 @@ const routes = {
 
     if (!LECAZ) {
       const after = tx(() => {
+        checkConvertRoom(u.id, spent);
         changeCoins(u.id, -spent, 'conversion', 'cc');
         changeCoins(u.id, gained, 'conversion', 'pp');
         return q.userById.get(u.id);
@@ -1463,7 +1488,13 @@ const routes = {
 
     // Avec Lecaz : 1) on débite les jetons au casino, 2) on crédite les Poképièces ici,
     // 3) si l'étape 2 échoue, on rembourse les jetons.
-    const debit = await lecaz('POST', '/holoclub/debit', { discordId: u.discord_id, amount: spent, reason: 'conversion Poképièces' });
+    // Plafond vérifié et réservé avant le débit Lecaz (asynchrone), pour que deux demandes en même temps ne le dépassent pas
+    checkConvertRoom(u.id, spent);
+    convertPending.set(u.id, (convertPending.get(u.id) || 0) + spent);
+    const release = () => { const r = (convertPending.get(u.id) || 0) - spent; if (r > 0) convertPending.set(u.id, r); else convertPending.delete(u.id); };
+    let debit;
+    try { debit = await lecaz('POST', '/holoclub/debit', { discordId: u.discord_id, amount: spent, reason: 'conversion Poképièces' }); }
+    catch (e) { release(); throw e; }
     let after;
     try {
       after = tx(() => {
@@ -1471,7 +1502,9 @@ const routes = {
         changeCoins(u.id, gained, 'conversion', 'pp');
         return q.userById.get(u.id);
       });
+      release(); // la conversion est maintenant comptée dans le ledger
     } catch (e) {
+      release();
       await lecaz('POST', '/holoclub/credit', { discordId: u.discord_id, amount: spent, reason: 'remboursement conversion' })
         .catch(err => console.error(`REMBOURSEMENT LECAZ ÉCHOUÉ : ${u.discord_id} ${spent} jetons`, err.message));
       throw e;

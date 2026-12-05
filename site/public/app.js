@@ -547,6 +547,7 @@ function renderConvert() {
         <b>Convertir mes CasinoCoins</b>
         <span>${rate} ${coinIcon('coins', true)} = 1 ${coinIcon('pokepieces', true)} · sens unique</span>
       </div>
+      <p class="convert-limit" id="convert-limit"></p>
       <div class="convert-row">
         <label class="convert-input">${coinIcon('coins')}
           <input id="convert-amount" type="number" inputmode="numeric" min="${min}" step="${rate}" placeholder="${min}" aria-label="CasinoCoins à convertir">
@@ -568,7 +569,16 @@ function refreshConvert() {
   const n = Math.floor(Number(input.value) || 0);
   const out = Math.floor(n / state.convert.rate);
   $('#convert-out').textContent = fmt(out);
-  $('#convert-go').disabled = state.me.coins == null || n < state.convert.min || n > state.me.coins || out < 1;
+  // Plafond : state.convert.max CasinoCoins convertis au plus sur 24 h glissantes
+  const max = state.convert.max, left = state.me.convertLeft ?? max;
+  const lim = $('#convert-limit');
+  if (lim && max) {
+    lim.innerHTML = left > 0
+      ? `Limite : ${fmt(max)} ${coinIcon('coins', true)} par 24 h · encore <b>${fmt(left)}</b> convertibles`
+      : `Limite de ${fmt(max)} ${coinIcon('coins', true)} par 24 h atteinte, reviens plus tard`;
+    lim.classList.toggle('over', n > left || left <= 0);
+  }
+  $('#convert-go').disabled = state.me.coins == null || n < state.convert.min || n > state.me.coins || out < 1 || (max && n > left);
 }
 
 function refreshBuyButtons() {
@@ -1589,7 +1599,8 @@ document.addEventListener('click', async e => {
   if (a === 'convert-max') {
     const input = $('#convert-amount');
     if (state.me.coins == null) return;
-    input.value = state.me.coins - (state.me.coins % state.convert.rate);
+    const n = Math.min(state.me.coins, state.me.convertLeft ?? Infinity); // sans dépasser la limite des 24 h
+    input.value = n - (n % state.convert.rate);
     return refreshConvert();
   }
   if (a === 'logout') {
@@ -1661,6 +1672,7 @@ document.addEventListener('submit', async e => {
     const r = await api('/api/convert', { amount: Math.floor(Number(input.value)) });
     setBalance('coins', r.coins);
     setBalance('pokepieces', r.pokepieces);
+    if (r.convertLeft !== undefined) state.me.convertLeft = r.convertLeft;
     toast(`${fmt(r.spent)} CasinoCoins → +${fmt(r.gained)} Poképièces`);
     input.value = '';
   } catch (err) { toast(err.message, true); }
@@ -1676,11 +1688,11 @@ async function refreshCasino() {
     const me = await api('/api/me');
     syncFree(me);
     const was = state.me.themeAvailable;
-    for (const k of ['pity', 'goldPacks', 'themeAvailable', 'nextDailyPoke', 'pocketPacks', 'setPacks']) if (me[k] !== undefined) state.me[k] = me[k];
+    for (const k of ['pity', 'goldPacks', 'themeAvailable', 'nextDailyPoke', 'pocketPacks', 'setPacks', 'convertLeft']) if (me[k] !== undefined) state.me[k] = me[k];
     if (me.pocketGift && !state.me.pocketGift) { state.me.pocketGift = me.pocketGift; showPocketGift(); }
     if (me.setGift && !state.me.setGift) { state.me.setGift = me.setGift; showSetGift(); }
     if (was !== state.me.themeAvailable && state.theme) api('/api/theme').then(t => { state.theme = t; renderTheme(); }).catch(() => {});
-    renderGold(); renderPocket();
+    renderGold(); renderPocket(); refreshConvert();
     if (me.coins !== state.me.coins) {
       const diff = (me.coins ?? 0) - (state.me.coins ?? 0);
       if (state.me.coins != null && me.coins != null && diff > 0) toast(`+${fmt(diff)} CasinoCoins`);
