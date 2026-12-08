@@ -99,6 +99,17 @@ if (needEn) {
   console.log(`${nameFr.size} noms traduits`);
 }
 
+// Nom français d'une carte anglaise : nom connu, sinon on traduit la base (« Mega Blastoise ex » -> « Méga-Tortank-ex »)
+const REGION = { Alolan: 'd’Alola', Galarian: 'de Galar', Hisuian: 'de Hisui', Paldean: 'de Paldea' };
+function nameToFr(n) {
+  if (nameFr.has(n)) return nameFr.get(n);
+  let m;
+  if ((m = n.match(/^(.+) ex$/))) { return `${nameToFr(m[1]) || m[1]}-ex`; }
+  if ((m = n.match(/^Mega (.+)$/))) { const b = nameToFr(m[1]); return b && `Méga-${b}`; }
+  if ((m = n.match(/^(Alolan|Galarian|Hisuian|Paldean) (.+)$/))) { const b = nameToFr(m[2]); return b && `${b} ${REGION[m[1]]}`; }
+  return null;
+}
+
 function buildSet(id) {
   const { fr, en } = raw.get(id) || {};
   if (!fr) return null;
@@ -107,11 +118,13 @@ function buildSet(id) {
   const fromEn = !fr.cards?.length && en?.cards?.length;
   for (const c of fromEn ? en.cards : fr.cards) {
     if (ENERGY.has(c.id)) continue; // pas d'énergies dans HoloClub
-    const image = fromEn ? c.image : c.image || enImage.get(c.localId);
+    // Aucune image chez TCGdex : illustration fournie à la main (public/cards/<extension>/<numéro>/high.webp)
+    const local = fs.existsSync(path.join(PUBLIC, 'cards', fr.id, c.localId, 'high.webp')) ? `/cards/${fr.id}/${c.localId}` : null;
+    const image = (fromEn ? c.image : c.image || enImage.get(c.localId)) || local;
     if (!image) continue;
     const rarity = (fromEn ? rarityEnOf.get(c.id) : rarityOf.get(c.id)) || 'Commune';
     const cls = classFromRarity(rarity);
-    const name = fromEn ? nameFr.get(c.name) || c.name : c.name;
+    const name = fromEn ? nameToFr(c.name) || c.name : c.name;
     cards.push({ id: c.id, name, number: c.localId, image, rarity, cls, tier: CLASS_TIER[cls], ...(fromEn || !c.image ? { lang: 'en' } : {}) });
   }
   // Logos possibles, vérifiés plus bas (certains n'existent qu'en .png ou qu'en anglais)
