@@ -356,6 +356,7 @@ const q = {
   setQty: db.prepare('UPDATE owned SET qty = ? WHERE user_id = ? AND card_id = ?'),
   insertPull: db.prepare('INSERT INTO pulls (user_id, card_id, created_at) VALUES (?, ?, ?)'),
   huntGet: db.prepare('SELECT * FROM hunts WHERE week = ?'),
+  huntDelete: db.prepare('DELETE FROM hunts WHERE week = ? AND winner_id IS NULL'),
   huntInsert: db.prepare('INSERT OR IGNORE INTO hunts (week, card_id, created_at) VALUES (?, ?, ?)'),
   huntWin: db.prepare('UPDATE hunts SET winner_id = ?, won_at = ? WHERE week = ? AND winner_id IS NULL'),
   huntsWon: db.prepare('SELECT COUNT(*) AS n FROM hunts WHERE winner_id = ?'),
@@ -771,6 +772,8 @@ function pickGod(pools, weights, seen = null) {
 function currentHunt() {
   const week = weekStartKey();
   let h = q.huntGet.get(week);
+  // Carte retirée du jeu (ex. les énergies) et pas encore trouvée : on tire une nouvelle chasse
+  if (h && !h.winner_id && !CARD.has(h.card_id)) { q.huntDelete.run(week); h = null; }
   if (h) return h;
   const pool = [...CARD.values()].filter(c => HUNT_CLASSES.includes(c.cls) && !c.noImage && c.odds >= HUNT_ODDS[0] && c.odds <= HUNT_ODDS[1]);
   if (!pool.length) return null;

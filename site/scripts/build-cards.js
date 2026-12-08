@@ -7,6 +7,7 @@
 // - Rareté exacte de chaque carte (via /rarities, quelques requêtes au lieu d'une par carte).
 // - Si une carte n'a pas d'image en français, on prend l'image anglaise de la même carte.
 // - On ignore les promos, kits du dresseur, McDonald's et les extensions sans images.
+// - Les cartes Énergie (catégorie « Énergie » de TCGdex, de base et spéciales) sont retirées du jeu.
 // - Pokémon TCG Pocket (série « tcgp ») : boosters de 5 cartes, voir ERAS.tcgp dans economy.js.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -54,6 +55,10 @@ await mapLimit(rarities, 6, async name => {
 });
 console.log(`${rarityOf.size} cartes`);
 
+// Cartes Énergie (de base et spéciales) : retirées du jeu, elles ne sortent jamais des boosters
+const ENERGY = new Set((await get(`${API}/fr/cards?category=${encodeURIComponent('Énergie')}`) || []).map(c => c.id));
+console.log(`${ENERGY.size} cartes Énergie écartées`);
+
 // 2. Extensions
 const wanted = process.argv.slice(2).filter(a => !a.startsWith('--'));
 const all = await get(`${API}/fr/sets`);
@@ -76,6 +81,7 @@ function buildSet(id) {
   const enImage = new Map((en?.cards || []).filter(c => c.image).map(c => [c.localId, c.image]));
   const cards = [];
   for (const c of fr.cards) {
+    if (ENERGY.has(c.id)) continue; // pas d'énergies dans HoloClub
     const image = c.image || enImage.get(c.localId);
     if (!image) continue;
     const rarity = rarityOf.get(c.id) || 'Commune';
