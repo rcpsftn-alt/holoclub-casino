@@ -13,7 +13,7 @@ export const DAILY_COOLDOWN_MS = 20 * 60 * 60 * 1000; // 20 h, pour ne pas punir
 // Conversion : CONVERT_RATE CasinoCoins donnent 1 Poképièce
 export const CONVERT_RATE = 20;
 export const CONVERT_MIN = 20;          // en CasinoCoins
-export const CONVERT_DAY_MAX = 2_500_000; // CasinoCoins convertis au plus par joueur sur 24 h glissantes
+export const CONVERT_DAY_MAX = 5_000_000; // CasinoCoins convertis au plus par joueur sur 24 h glissantes
 
 // Boosters gratuits : 1 toutes les 10 minutes, on peut en stocker 20 au maximum
 export const FREE_PACK_EVERY_MS = 10 * 60 * 1000;
