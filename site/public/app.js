@@ -179,7 +179,7 @@ function render() {
     <nav class="tabbar">
       ${[['boutique', 'Boutique', 'shop'], ['classeur', 'Classeur', 'binder'], ['echanges', 'Échanges', 'trade'], ['missions', 'Missions', 'mission'], ['classement', 'Classement', 'board'],
         ...(state.me.isAdmin ? [['admin', 'Admin', 'admin']] : [])]
-        .map(([k, l, i]) => `<a href="#/${k}" class="tab ${r.split('/')[0] === k ? 'active' : ''}" style="text-decoration:none">${ICONS[i]}${l}${k === 'echanges' ? `<span class="tab-badge" id="trade-badge" ${state.me.tradesPending ? '' : 'hidden'}>${state.me.tradesPending || ''}</span>` : ''}${k === 'missions' ? `<span class="tab-badge" id="mission-badge" ${state.claimable ? '' : 'hidden'}>${state.claimable || ''}</span>` : ''}</a>`).join('')}
+        .map(([k, l, i]) => `<a href="#/${k}" class="tab ${(r.split('/')[0] === 'encheres' ? 'echanges' : r.split('/')[0]) === k ? 'active' : ''}" style="text-decoration:none">${ICONS[i]}${l}${k === 'echanges' ? `<span class="tab-badge" id="trade-badge" ${state.me.tradesPending ? '' : 'hidden'}>${state.me.tradesPending || ''}</span>` : ''}${k === 'missions' ? `<span class="tab-badge" id="mission-badge" ${state.claimable ? '' : 'hidden'}>${state.claimable || ''}</span>` : ''}</a>`).join('')}
     </nav>
     <main id="view"></main>`;
   setBalance('coins', state.me.coins);
@@ -187,7 +187,7 @@ function render() {
   const [page, arg] = r.split('/');
   if (page === 'profil') return viewProfile(Number(arg) || state.me.id);
   if (page === 'echange' && arg) return viewTradeBuilder(Number(arg));
-  ({ boutique: viewShop, classeur: viewBinder, echanges: viewTrades, missions: viewMissions, classement: viewBoard, ...(state.me.isAdmin ? { admin: viewAdmin } : {}) }[page] || viewShop)();
+  ({ boutique: viewShop, classeur: viewBinder, echanges: viewTrades, encheres: viewAuctions, missions: viewMissions, classement: viewBoard, ...(state.me.isAdmin ? { admin: viewAdmin } : {}) }[page] || viewShop)();
 }
 
 function renderLogin() {
@@ -211,6 +211,7 @@ function renderLogin() {
 async function viewShop() {
   const v = $('#view');
   v.innerHTML = `<h1>Boutique</h1><p class="sub">Choisis une extension et ouvre un booster avec tes Poképièces.</p>
+    <div id="events"></div>
     <div class="shop-events"><div id="hunt"></div><div id="theme"></div><div id="mystery"></div></div>
     <div class="shop-status"><div id="gold"></div><div id="pocket"></div><div id="free"></div></div>
     <div class="shop-tools">
@@ -220,9 +221,10 @@ async function viewShop() {
     <div id="sets" class="sets"></div>
     <div id="convert" class="shop-convert"></div>
     <h2>Dernières belles cartes</h2><div id="feed" class="feed"></div>`;
-  const [{ sets, convert, dailyPoke, mystery, favorites }, feed] = await Promise.all([api('/api/sets'), api('/api/feed')]);
+  const [{ sets, convert, dailyPoke, mystery, favorites, events = [] }, feed] = await Promise.all([api('/api/sets'), api('/api/feed')]);
   state.feed = feed;
-  Object.assign(state, { sets, convert, dailyPoke, mystery, favs: new Set(favorites) });
+  Object.assign(state, { sets, convert, dailyPoke, mystery, events, favs: new Set(favorites) });
+  renderEvents();
   // Lien « Ouvrir ce booster » depuis une carte : on affiche la série de l'extension
   const go = state.goSet && sets.find(s => s.id === state.goSet);
   if (go) { state.shopSerie = go.serie; state.shopSearch = ''; $('#shop-search').value = ''; }
@@ -247,6 +249,18 @@ async function viewShop() {
     : '<p class="empty">Personne n\'a encore tiré de grosse carte. À toi de jouer !</p>';
 }
 
+// ---------- Événements temporaires (lancés par un admin) ----------
+function renderEvents() {
+  const el = $('#events');
+  if (!el) return;
+  el.innerHTML = (state.events || []).filter(e => e.endsAt > Date.now()).map(e => `<div class="event-box ev-${esc(e.kind)}">
+    <div class="event-ico">${e.emoji}</div>
+    <div class="event-text"><small>ÉVÉNEMENT · ENCORE ${esc(dur(e.endsAt - Date.now()).toUpperCase())}</small><b>${esc(e.label)}${e.setName ? ` · ${esc(e.setName)}` : ''}</b>
+      <span>${esc(e.desc)} ${e.setName ? `sur ${esc(e.setName)}` : 'sur toutes les extensions'}${e.kind === 'promo' && !e.setName ? ' (sauf le booster Mystère)' : ''}</span></div>
+    ${e.setId ? `<button class="btn btn-holo" data-action="set-shop" data-set="${esc(e.setId)}">Y aller</button>` : ''}
+  </div>`).join('');
+}
+
 // Boosters Pocket offerts (cadeau d'arrivée) : seulement sur les extensions TCG Pocket, utilisés avant les gratuits
 // + boosters offerts sur une extension précise (airdrop), utilisés en premier
 const pocketFor = s => (s?.serie === 'tcgp' ? state.me.pocketPacks || 0 : 0) + (state.me.setPacks?.[s?.id] || 0);
@@ -262,8 +276,9 @@ function buyButton(s) {
     return `<button class="btn btn-gold" data-action="open" data-set="${esc(s.id)}" data-free="1">
       Booster gratuit<small>🎁 ${state.me.freePacks} restant${state.me.freePacks > 1 ? 's' : ''}</small></button>`;
   }
+  const promo = s.pack.basePrice > s.pack.price ? `<s>${fmt(s.pack.basePrice)}</s> ` : '';
   return `<button class="btn btn-holo" data-action="open" data-set="${esc(s.id)}" data-price="${s.pack.price}">
-    Ouvrir un booster<small>${coinIcon('pokepieces')}${fmt(s.pack.price)}</small></button>`;
+    Ouvrir un booster<small>${promo}${coinIcon('pokepieces')}${fmt(s.pack.price)}</small></button>`;
 }
 
 // ---------- Booster du jour (un seul Pokémon, toutes extensions) ----------
@@ -596,6 +611,7 @@ async function viewExtensions() {
   state.ext ||= { show: 'all', sort: 'cards', q: '' };
   v.innerHTML = `${collBanner()}<h1>${state.collUser ? `Classeur de ${esc(state.collUser.name)}` : 'Classeur'}</h1>
     <button class="all-cards" data-action="binder-open" data-set="all">📚 <b>Toutes les cartes</b><span id="all-count"></span><i>→</i></button>
+    <div id="set-rewards"></div>
     <div class="ext-bar">
       <span id="ext-count" class="ext-count"></span>
       <input id="ext-search" class="ext-search" type="search" placeholder="Chercher une extension…" value="${esc(state.ext.q)}">
@@ -607,7 +623,24 @@ async function viewExtensions() {
     <div id="ext-grid" class="ext-grid"><p class="empty">Chargement…</p></div>`;
   $('#ext-search').addEventListener('input', e => { state.ext.q = e.target.value; drawExtensions(); });
   state.summary = await api(`/api/collection/summary${state.collUser ? `?user=${state.collUser.id}` : ''}`);
+  drawSetRewards();
   drawExtensions();
+}
+
+// Paliers des extensions (50 %, 75 %, 100 %) : récompenses à récupérer
+const MILESTONE_ICON = { 50: '🥉', 75: '🥈', 100: '🥇' };
+function drawSetRewards() {
+  const el = $('#set-rewards');
+  if (!el || state.collUser) return;
+  const ready = state.summary.flatMap(s => (s.milestones || []).filter(m => m.ready).map(m => ({ ...m, s })));
+  const sum = ready.reduce((t, m) => ({ pp: t.pp + (m.reward.pp || 0), free: t.free + (m.reward.free || 0), gold: t.gold + (m.reward.gold || 0) }), { pp: 0, free: 0, gold: 0 });
+  el.innerHTML = ready.length ? `<section class="set-rewards">
+    <div class="sr-head"><b>🎁 ${ready.length} récompense${ready.length > 1 ? 's' : ''} d'extension à récupérer</b>
+      ${ready.length > 1 ? `<button class="btn btn-gold" data-action="set-reward" data-all="1">Tout récupérer · ${rewardText(sum)}</button>` : ''}</div>
+    ${ready.slice(0, 8).map(m => `<div class="sr-row"><span>${MILESTONE_ICON[m.pct]} <b>${esc(m.s.name)}</b> · ${m.pct} % (${m.need} cartes)</span>
+      <button class="btn btn-gold" data-action="set-reward" data-set="${esc(m.s.id)}" data-pct="${m.pct}">${rewardText(m.reward)}</button></div>`).join('')}
+    ${ready.length > 8 ? `<small class="muted">… et ${ready.length - 8} autres</small>` : ''}
+  </section>` : `<p class="small muted sr-hint">🥉 50 % · 🥈 75 % · 🥇 100 % d'une extension : chaque palier rapporte des Poképièces (plus l'extension est grande, plus c'est gros), 🎁 à 75 % et ✨ à 100 %.</p>`;
 }
 
 function drawExtensions() {
@@ -633,6 +666,7 @@ function drawExtensions() {
         <span class="ext-num">${s.owned}/${s.total} · ${pct} %${s.owned === s.total ? ' · ✅' : ''}</span>
         <div class="ext-bar-p"><i style="width:${(s.owned / s.total * 100).toFixed(1)}%"></i></div>
         <div class="ext-cls">${s.byClass.map(([k, o, t]) => `<span class="cls-${k}${o === t ? ' full' : ''}" title="${esc(CLS_NAME[k] || k)}">${CLS_SHORT[k] || k} ${o}/${t}</span>`).join('')}</div>
+        ${s.milestones ? `<div class="ext-steps">${s.milestones.map(m => `<span class="${m.claimed ? 'got' : m.ready ? 'ready' : ''}" title="${m.pct} % : ${m.need} cartes · ${esc(rewardText(m.reward))}${m.claimed ? ' · récupéré' : ''}">${MILESTONE_ICON[m.pct]} ${m.pct} %</span>`).join('')}</div>` : ''}
       </div>
     </button>`;
   }).join('') || '<p class="empty">Aucune extension ici.</p>';
@@ -758,10 +792,30 @@ async function viewAdmin() {
     <div id="admin-opens-filter"></div>
     <div id="admin-opens" class="admin-opens"></div>
     <div id="admin-opens-more"></div>
+    <h2>🎉 Événements</h2>
+    <div id="admin-events"></div>
     <h2>📝 Dons des admins</h2>
     <div id="admin-log" class="admin-log"></div>`;
   $('#admin-search').addEventListener('input', e => { state.admin.search = e.target.value; drawAdminUsers(); });
-  await Promise.all([loadAdminUsers(), loadOpens(true), loadAdminLog()]);
+  await Promise.all([loadAdminUsers(), loadOpens(true), loadAdminLog(), loadAdminEvents()]);
+}
+
+async function loadAdminEvents() {
+  const el = $('#admin-events');
+  if (!el) return;
+  const [{ kinds, events }] = await Promise.all([api('/api/admin/events'), state.sets.length ? null : api('/api/sets').then(d => Object.assign(state, d))]);
+  const now = Date.now();
+  el.innerHTML = `<form class="ev-form" data-form="event">
+      <label>Type<select name="kind">${Object.entries(kinds).map(([k, x]) => `<option value="${k}">${x.emoji} ${esc(x.label)} · ${esc(x.desc)}</option>`).join('')}</select></label>
+      <label>Extension<select name="set"><option value="">Toutes les extensions</option><option value="random">🎲 Une extension au hasard</option>
+        ${seriesList().map(([id, name]) => `<optgroup label="${esc(name)}">${state.sets.filter(x => x.serie === id).map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</optgroup>`).join('')}</select></label>
+      <label>Durée<select name="hours">${[[2, '2 h'], [6, '6 h'], [24, '24 h'], [48, '48 h (week-end)'], [72, '3 jours'], [168, '1 semaine']].map(([h, l]) => `<option value="${h}" ${h === 48 ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="ev-ann"><input type="checkbox" name="announce" checked> Annoncer sur Discord (sans mention)</label>
+      <button class="btn btn-holo">Lancer maintenant</button>
+    </form>
+    <div class="ev-list">${events.map(e => { const on = e.startsAt <= now && e.endsAt > now; return `<div class="log-row"><span>${on ? '🟢 en cours' : ago(e.endsAt)}</span>
+      <span>${e.emoji} <b>${esc(e.label)}</b> · ${e.setName ? esc(e.setName) : 'toutes les extensions'} · ${on ? `fin dans ${dur(e.endsAt - now)}` : 'terminé'}
+      ${on ? `<button class="chip" data-action="event-end" data-id="${e.id}">Arrêter</button>` : ''}</span></div>`; }).join('') || '<p class="empty">Aucun événement pour l\'instant.</p>'}</div>`;
 }
 
 async function loadAdminUsers() {
@@ -819,7 +873,8 @@ function drawAdminUsers() {
 }
 
 // Fenêtre de confirmation du site (à la place de confirm() du navigateur). Renvoie une promesse : true si on valide.
-function ask({ title, text = '', html = '', ok = 'Valider', cancel = 'Annuler', emoji = '', danger = false }) {
+// Avec form: true, les champs (name=…) du html sont renvoyés : { nom: valeur } si on valide, false sinon.
+function ask({ title, text = '', html = '', ok = 'Valider', cancel = 'Annuler', emoji = '', danger = false, form = false }) {
   return new Promise(resolve => {
     document.getElementById('ask')?.remove();
     const d = document.createElement('div');
@@ -833,8 +888,12 @@ function ask({ title, text = '', html = '', ok = 'Valider', cancel = 'Annuler', 
         <button class="btn" data-ask="0">${esc(cancel)}</button>
         <button class="btn ${danger ? 'btn-danger' : 'btn-holo'}" data-ask="1">${esc(ok)}</button>
       </div></div>`;
-    const close = v => { d.remove(); document.removeEventListener('keydown', key, true); resolve(v); };
-    const key = e => { if (e.key === 'Escape') { e.stopPropagation(); close(false); } };
+    const values = () => Object.fromEntries([...d.querySelectorAll('[name]')].map(i => [i.name, i.value]));
+    const close = v => { const out = v && form ? values() : v; d.remove(); document.removeEventListener('keydown', key, true); resolve(out); };
+    const key = e => {
+      if (e.key === 'Escape') { e.stopPropagation(); close(false); }
+      if (e.key === 'Enter' && form && e.target.tagName === 'INPUT') { e.preventDefault(); e.stopPropagation(); close(true); }
+    };
     d.addEventListener('click', e => {
       if (e.target === d) return close(false);
       const b = e.target.closest('[data-ask]');
@@ -842,7 +901,7 @@ function ask({ title, text = '', html = '', ok = 'Valider', cancel = 'Annuler', 
     });
     document.addEventListener('keydown', key, true);
     document.body.append(d);
-    d.querySelector('[data-ask="1"]').focus();
+    (form && d.querySelector('input') || d.querySelector('[data-ask="1"]')).focus();
   });
 }
 
@@ -921,7 +980,7 @@ async function viewProfile(id) {
       <div class="ph-info">
         <h1>${esc(p.name)} ${p.isAdmin ? '<span class="cls cls-UR">admin</span>' : ''}${p.badge ? ` ${badgeHTML(p.badge, p.badgeColor)}` : ''}</h1>
         <p class="sub">Membre depuis le ${since}${cu.type ? ` · <span class="ph-type">${TYPE_EMOJI[cu.type] || ''} Type ${esc(cu.type)}</span>` : ''}</p>
-        ${p.huntsWon || p.godPacks ? `<p class="ph-trophies">${p.godPacks ? `<span class="trophy trophy-god">🌟 ${p.godPacks} god pack${p.godPacks > 1 ? 's' : ''}</span>` : ''}${p.huntsWon ? `<span class="trophy trophy-hunt">🎯 ${p.huntsWon} chasse${p.huntsWon > 1 ? 's' : ''} gagnée${p.huntsWon > 1 ? 's' : ''}</span>` : ''}</p>` : ''}
+        ${p.huntsWon || p.godPacks || p.setsDone?.length ? `<p class="ph-trophies">${p.setsDone?.length ? `<span class="trophy trophy-sets" title="${esc(p.setsDone.map(x => x.name).join(', '))}">📚 ${p.setsDone.length} extension${p.setsDone.length > 1 ? 's' : ''} complète${p.setsDone.length > 1 ? 's' : ''}</span>` : ''}${p.godPacks ? `<span class="trophy trophy-god">🌟 ${p.godPacks} god pack${p.godPacks > 1 ? 's' : ''}</span>` : ''}${p.huntsWon ? `<span class="trophy trophy-hunt">🎯 ${p.huntsWon} chasse${p.huntsWon > 1 ? 's' : ''} gagnée${p.huntsWon > 1 ? 's' : ''}</span>` : ''}</p>` : ''}
         ${cu.bio ? `<p class="ph-bio">${esc(cu.bio)}</p>` : ''}
         ${p.badgeNote ? `<p class="badge-note"${p.badgeColor ? ` style="--fc:${esc(p.badgeColor)}"` : ''}>⚠️ ${esc(p.badgeNote)}</p>` : ''}
         <div class="ph-actions">
@@ -944,6 +1003,7 @@ async function viewProfile(id) {
           ${Object.entries(PROFILE_BANNERS).map(([k, l]) => `<label class="banner-r"><input type="radio" name="banner" value="${k}" ${cu.banner === k ? 'checked' : ''}><span class="pb-${k}">${l}</span></label>`).join('')}
         </fieldset>
         <label class="pc-type">Type préféré<select name="ptype"><option value="">Aucun</option>${PROFILE_TYPES.map(t => `<option ${cu.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        <label class="pc-dm"><input type="checkbox" name="dm" ${p.dm !== false ? 'checked' : ''}> 📩 Recevoir un message privé Discord pour mes échanges et mes enchères</label>
         <p class="small muted">💖 Carte fétiche : ouvre une de tes cartes et touche « Choisir comme carte fétiche ».</p>
         <button class="btn btn-holo">Enregistrer</button>
       </form></details>` : ''}
@@ -1039,7 +1099,7 @@ const TRADE_STATUS = { pending: 'En attente', accepted: '✅ Accepté', refused:
 
 async function viewTrades() {
   const v = $('#view');
-  v.innerHTML = `<h1>Échanges</h1><p class="sub">Échange des cartes (et des Poképièces) avec les autres joueurs.</p>
+  v.innerHTML = `<h1>Échanges</h1>${marketTabs('echanges')}<p class="sub">Échange des cartes (et des Poképièces) avec les autres joueurs.</p>
     <div class="trade-new"><label>Proposer un échange à
       <select id="trade-to"><option value="">Choisis un joueur…</option></select></label></div>
     <div id="trades"><p class="empty">Chargement…</p></div>`;
@@ -1071,6 +1131,99 @@ async function viewTrades() {
   $('#trades').innerHTML = `
     <h2>En cours (${pending.length})</h2>${pending.map(row).join('') || '<p class="empty">Aucun échange en cours.</p>'}
     <h2>Historique</h2>${done.map(row).join('') || '<p class="empty">Pas encore d\'échange terminé.</p>'}`;
+}
+
+// Échanges et enchères : deux pages sous le même onglet
+const marketTabs = cur => `<div class="seg market-tabs">${[['echanges', '⇄ Échanges'], ['encheres', '🔨 Enchères']]
+  .map(([k, l]) => `<a href="#/${k}" class="${cur === k ? 'on' : ''}">${l}</a>`).join('')}</div>`;
+
+// ---------- Enchères ----------
+const timeLeft = ms => (ms <= 0 ? 'terminée' : ms < 60_000 ? `${Math.ceil(ms / 1000)} s` : dur(ms));
+async function viewAuctions() {
+  const v = $('#view');
+  if (!state.auctions) v.innerHTML = `<h1>Enchères</h1>${marketTabs('encheres')}<p class="empty">Chargement…</p>`;
+  try { state.auctions = await api('/api/auctions'); } catch (e) { v.innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
+  state.auctionsAt = Date.now();
+  drawAuctions();
+}
+function drawAuctions() {
+  const v = $('#view'), A = state.auctions;
+  if (!A || route() !== 'encheres') return;
+  const r = A.rules, since = Date.now() - state.auctionsAt;
+  const tile = a => {
+    const ms = a.endsIn - since, soon = a.status === 'open' && ms < 5 * 60_000;
+    const price = a.topBid ?? a.startPrice;
+    return `<article class="auction ${a.status}${a.leading ? ' leading' : ''}${a.mine ? ' mine' : ''}">
+      <button class="auc-card" data-action="zoom-auction" data-id="${a.id}">${cardHTML(a.card, { low: true })}</button>
+      <div class="auc-body">
+        <b class="auc-name">${esc(a.card.name)}</b>
+        <small class="muted">${esc(a.card.setName || '')}${a.card.classLabel ? ` · ${esc(a.card.classLabel)}` : ''}</small>
+        <div class="auc-price">${coinIcon('pokepieces', true)} <b>${fmt(price)}</b> <small class="muted">${a.bids ? `${a.bids} offre${a.bids > 1 ? 's' : ''}` : 'prix de départ'}</small></div>
+        <small>${a.status === 'open' ? `<span class="${soon ? 'auc-soon' : ''}">⏳ ${timeLeft(ms)}</span>` : a.status === 'sold' ? `✅ Vendue à ${esc(a.top?.name || '?')}` : a.status === 'unsold' ? 'Pas d\'offre' : 'Retirée'}
+          · par <a class="plink" href="#/profil/${a.seller.id}">${esc(a.seller.name)}</a></small>
+        ${a.status === 'open' && a.top ? `<small>${a.leading ? '🏆 <b>Tu es en tête</b>' : `En tête : ${esc(a.top.name)}`}</small>` : ''}
+        ${a.status !== 'open' ? '' : a.mine
+          ? (a.bids ? '<small class="muted">Ta vente</small>' : `<button class="btn" data-action="auction-cancel" data-id="${a.id}">Retirer ma vente</button>`)
+          : a.leading ? '' : `<button class="btn btn-holo" data-action="auction-bid" data-id="${a.id}">Enchérir · ${fmt(a.minBid)}</button>`}
+      </div>
+    </article>`;
+  };
+  const mineOpen = A.open.filter(a => a.mine || a.leading), others = A.open.filter(a => !a.mine && !a.leading);
+  v.innerHTML = `<h1>Enchères</h1>${marketTabs('encheres')}
+    <p class="sub">Vends tes cartes au plus offrant en Poképièces. Pour vendre : ouvre une carte de ton classeur et touche « 🔨 Mettre aux enchères ».</p>
+    <p class="small muted auc-rules">Ton offre est débitée tout de suite et rendue si quelqu'un te dépasse · chaque offre dépasse la précédente d'au moins ${r.stepPct} %
+      · une offre dans les ${Math.round(r.snipeMs / 60000)} dernières minutes prolonge la vente · ${r.feePct} % de frais sur le prix de vente · ${r.maxOpen} ventes en cours au plus par joueur</p>
+    ${mineOpen.length ? `<h2>🙋 Mes ventes et mes offres</h2><div class="auctions">${mineOpen.map(tile).join('')}</div>` : ''}
+    <h2>🔨 En cours <small class="muted">${others.length}</small></h2>
+    <div class="auctions">${others.map(tile).join('') || '<p class="empty">Aucune vente en cours. Lance la première !</p>'}</div>
+    ${A.mine.length ? `<h2>📜 Mes enchères terminées</h2><div class="auctions">${A.mine.map(tile).join('')}</div>` : ''}
+    ${A.recent.length ? `<h2>✅ Dernières ventes</h2><div class="auctions">${A.recent.map(tile).join('')}</div>` : ''}`;
+}
+// Compte à rebours, et rechargement régulier (offres des autres, ventes terminées)
+setInterval(() => {
+  if (route() !== 'encheres' || !state.auctions || document.hidden || document.getElementById('ask')) return;
+  if (Date.now() - state.auctionsAt > 15_000 || state.auctions.open.some(a => a.endsIn - (Date.now() - state.auctionsAt) <= 0)) viewAuctions();
+  else drawAuctions();
+}, 1000);
+
+async function auctionNew(id) {
+  const c = state.binderCards?.find(x => x.id === id) || opening?.cards?.find(x => x.id === id) || state.profileCards?.find(x => x.id === id);
+  const r = state.auctions?.rules || { durations: [1, 6, 24, 48], feePct: 5 };
+  const sug = c?.sell ? Math.max(1, c.sell) : 10;
+  const f = await ask({
+    title: `Vendre ${c?.name || 'cette carte'} aux enchères ?`, emoji: '🔨', ok: 'Mettre en vente', form: true,
+    text: `La carte quitte ton classeur pendant la vente. Si personne n'enchérit, elle revient. ${r.feePct} % de frais sur le prix de vente.`,
+    html: `<div class="ask-form">
+      <label>Prix de départ (Poképièces)<input name="price" type="number" inputmode="numeric" min="1" step="1" value="${sug}"></label>
+      <label>Durée<select name="hours">${r.durations.map(h => `<option value="${h}" ${h === 24 ? 'selected' : ''}>${h} h</option>`).join('')}</select></label>
+    </div>`,
+  });
+  if (!f) return;
+  try {
+    await api('/api/auctions', { cardId: id, price: Math.trunc(Number(f.price)), hours: Number(f.hours) });
+    toast('🔨 Carte mise aux enchères !');
+    zoom.hidden = true;
+    const bc = state.binderCards?.find(x => x.id === id);
+    if (bc) { bc.qty = Math.max(0, bc.qty - 1); if (route() === 'classeur') drawBinder(); }
+    state.auctions = null;
+    location.hash = '#/encheres';
+  } catch (err) { toast(err.message, true); }
+}
+async function auctionBid(id) {
+  const a = state.auctions.open.find(x => x.id === id);
+  if (!a) return;
+  const f = await ask({
+    title: `Enchérir sur ${a.card.name}`, emoji: '🔨', ok: 'Enchérir', form: true,
+    text: `Offre minimum : ${fmt(a.minBid)} Poképièces. Elle est débitée tout de suite et rendue si quelqu'un te dépasse.`,
+    html: `<div class="ask-form"><label>Ton offre (Poképièces)<input name="amount" type="number" inputmode="numeric" min="${a.minBid}" step="1" value="${a.minBid}"></label></div>`,
+  });
+  if (!f) return;
+  try {
+    const r = await api('/api/auctions/bid', { id, amount: Math.trunc(Number(f.amount)) });
+    setBalance('pokepieces', r.pokepieces);
+    toast('🏆 Tu es en tête !');
+  } catch (err) { toast(err.message, true); }
+  viewAuctions();
 }
 
 // Préparer un échange avec un joueur : on choisit ses cartes et les siennes
@@ -1131,11 +1284,20 @@ function drawPicked(k) {
 async function viewBoard() {
   const v = $('#view');
   v.innerHTML = '<h1>Classement</h1><p class="sub">Les meilleurs collectionneurs et les plus chanceux.</p><div class="boards" id="boards"></div>';
-  const { coins, cards, luck = [], luckMin = 30 } = await api('/api/leaderboard');
-  const list = (rows, val) => rows.length ? rows.map((r, i) => `
-    <a class="row" href="${r.id ? `#/profil/${r.id}` : `#/classement`}"><span class="rank">${i + 1}</span>${avatarHTML(r)}<span class="name">${esc(r.name)}</span><span class="val">${val(r)}</span></a>`).join('')
+  const { coins, cards, luck = [], luckMin = 30, week = [], value = [], sets = [], trophies = [], weekEndsIn = 0 } = await api('/api/leaderboard');
+  const list = (rows, val, from = 1) => rows.length ? rows.map((r, i) => `
+    <a class="row" href="${r.id ? `#/profil/${r.id}` : `#/classement`}"><span class="rank">${i + from}</span>${avatarHTML(r)}<span class="name">${esc(r.name)}</span><span class="val">${val(r)}</span></a>`).join('')
     : '<p class="empty">Personne pour l\'instant.</p>';
+  const podium = week.slice(0, 3);
   $('#boards').innerHTML = `
+    <section class="board board-week"><h2>🏆 Hits de la semaine <small class="muted">· fin dans ${dur(weekEndsIn)}</small></h2>
+      <p class="small muted board-note">Ultra rares ou mieux tirées depuis lundi · le podium est annoncé sur Discord chaque lundi</p>
+      ${podium.length ? `<div class="podium">${[1, 0, 2].filter(i => podium[i]).map(i => { const r = podium[i]; return `<a class="pod pod-${i + 1}" href="#/profil/${r.id}">
+        <div class="pod-card">${cardHTML(r.best, { low: true })}</div>${avatarHTML(r)}<b>${esc(r.name)}</b><span>${['🥇', '🥈', '🥉'][i]} ${r.hits} hit${r.hits > 1 ? 's' : ''}</span></a>`; }).join('')}</div>` : ''}
+      ${week.length > 3 ? list(week.slice(3), r => `${r.hits} hit${r.hits > 1 ? 's' : ''}`, 4) : week.length ? '' : '<p class="empty">Pas encore de grosse carte cette semaine.</p>'}</section>
+    <section class="board"><h2>💎 Plus gros classeurs</h2><p class="small muted board-note">Valeur de revente de toutes les cartes possédées</p>${list(value, r => `${coinIcon('pokepieces', true)}${fmt(r.value)}`)}</section>
+    <section class="board"><h2>📗 Extensions complètes</h2>${list(sets, r => (r.done ? `${r.done} complète${r.done > 1 ? 's' : ''}` : `<span title="${esc(r.bestSet || '')}">meilleure : ${Math.floor(r.best * 100)} %</span>`))}</section>
+    <section class="board"><h2>🎖️ Trophées</h2><p class="small muted board-note">Chasses de la semaine gagnées et god packs</p>${list(trophies, r => [r.hunts ? `🎯 ${r.hunts}` : '', r.gods ? `🌟 ${r.gods}` : ''].filter(Boolean).join(' · '))}</section>
     ${coins ? `<section class="board"><h2>💰 Les plus riches du casino</h2>${list(coins, r => `${coinIcon('coins')}${fmt(r.coins)}`)}</section>` : ''}
     <section class="board"><h2>📚 Collectionneurs</h2>${list(cards, r => `${fmt(r.distinct_cards)} cartes`)}</section>
     <section class="board"><h2>🍀 Les plus chanceux</h2>
@@ -1248,7 +1410,7 @@ function flip() {
     opening.revealed = true;
     el.classList.remove('enter');
     el.classList.add('revealed');
-    $('.opening-hint', ov).innerHTML = `${esc(c.name)} · <span class="tier-tag tier-${c.tier}">${TIER[c.tier]}</span>${c.isNew ? ' · <b>Nouvelle !</b>' : ''}${c.hunt ? huntWinText() : ''}`;
+    $('.opening-hint', ov).innerHTML = `${esc(c.name)} · <span class="tier-tag tier-${c.tier}">${TIER[c.tier]}</span>${c.isNew ? ' · <b>Nouvelle !</b>' : ''}${c.bonus ? ' · <b>✨ Holo bonus !</b>' : ''}${c.hunt ? huntWinText() : ''}`;
     if (c.tier === 'H') ov.classList.add('rare');
     if (c.tier === 'X') { ov.classList.add('rare', 'ultra'); setTimeout(confetti, 350); }
     return;
@@ -1392,6 +1554,7 @@ function showZoom(c) {
     <div id="who-has"></div>
     ${!state.collUser && (c.qty > 0 || c.mine) ? `<button class="btn vitrine-btn" data-action="lock-toggle" data-id="${esc(c.id)}">${lockLabel(c.id)}</button>` : ''}
     ${!state.collUser && (c.qty > 0 || c.mine) ? `<button class="btn vitrine-btn" data-action="fav-card" data-id="${esc(c.id)}">${state.myFav === c.id ? '💖 Retirer ma carte fétiche' : '💖 Choisir comme carte fétiche'}</button>` : ''}
+    ${!state.collUser && (c.qty > 0 || c.mine) ? `<button class="btn vitrine-btn" data-action="auction-new" data-id="${esc(c.id)}">🔨 Mettre aux enchères</button>` : ''}
     ${!state.collUser && (c.qty > 0 || c.mine) ? `<button class="btn vitrine-btn" data-action="showcase-toggle" data-id="${esc(c.id)}">${state.myShowcase?.includes(c.id) ? '✕ Retirer de ma vitrine' : '⭐ Mettre dans ma vitrine'}</button>` : ''}
     </div></div>`;
 }
@@ -1559,6 +1722,32 @@ document.addEventListener('click', async e => {
     catch (err) { toast(err.message, true); el.disabled = false; }
     return;
   }
+  if (a === 'auction-new') return auctionNew(el.dataset.id);
+  if (a === 'auction-bid') return auctionBid(Number(el.dataset.id));
+  if (a === 'auction-cancel') {
+    if (!await ask({ title: 'Retirer ta vente ?', text: 'La carte revient dans ton classeur.', ok: 'Retirer', danger: true })) return;
+    try { await api('/api/auctions/cancel', { id: Number(el.dataset.id) }); toast('Vente retirée, la carte est revenue'); } catch (err) { toast(err.message, true); }
+    return viewAuctions();
+  }
+  if (a === 'zoom-auction') {
+    const x = [...state.auctions.open, ...state.auctions.mine, ...state.auctions.recent].find(y => y.id === Number(el.dataset.id));
+    return x && showZoom(x.card);
+  }
+  if (a === 'set-reward') {
+    el.disabled = true;
+    try {
+      const r = await api('/api/set-reward', el.dataset.all ? { all: true } : { setId: el.dataset.set, pct: Number(el.dataset.pct) });
+      toast(`🎉 ${rewardText(r.reward)}`);
+      setBalance('pokepieces', r.pokepieces); syncFree(r); state.me.goldPacks = r.goldPacks;
+      viewExtensions();
+    } catch (err) { toast(err.message, true); el.disabled = false; }
+    return;
+  }
+  if (a === 'event-end') {
+    if (!await ask({ title: 'Arrêter cet événement ?', ok: 'Arrêter', danger: true })) return;
+    try { await api('/api/admin/events/end', { id: Number(el.dataset.id) }); toast('Événement arrêté'); } catch (err) { toast(err.message, true); }
+    return loadAdminEvents();
+  }
   if (a === 'trade-act') {
     const act = el.dataset.act;
     if (act === 'accept') {
@@ -1668,11 +1857,23 @@ document.addEventListener('submit', async e => {
     e.preventDefault();
     const f = e.target;
     try {
-      await api('/api/profile/custom', { bio: f.bio.value, color: f.pcolor.value, banner: f.banner.value, type: f.ptype.value });
+      await api('/api/profile/custom', { bio: f.bio.value, color: f.pcolor.value, banner: f.banner.value, type: f.ptype.value, dm: f.dm.checked });
       toast('🎨 Profil mis à jour');
       viewProfile(state.me.id);
     } catch (err) { toast(err.message, true); }
     return;
+  }
+  if (e.target.dataset.form === 'event') {
+    e.preventDefault();
+    const f = e.target;
+    const kind = f.kind.options[f.kind.selectedIndex].text, where = f.set.options[f.set.selectedIndex].text;
+    if (!await ask({ title: 'Lancer cet événement ?', text: `${kind} · ${where} · ${f.hours.options[f.hours.selectedIndex].text}${f.announce.checked ? ' · annoncé sur Discord' : ''}`, ok: 'Lancer', emoji: '🎉' })) return;
+    try {
+      const ev = await api('/api/admin/events', { kind: f.kind.value, setId: f.set.value, hours: Number(f.hours.value), announce: f.announce.checked });
+      toast(`🎉 ${ev.label} lancé${ev.setName ? ` sur ${ev.setName}` : ''}`);
+      state.sets = [];
+    } catch (err) { toast(err.message, true); }
+    return loadAdminEvents();
   }
   if (e.target.dataset.form === 'give') {
     e.preventDefault();

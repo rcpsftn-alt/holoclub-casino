@@ -19,7 +19,8 @@ import {
   PITY_MAX, PITY_CLASSES, PITY_RESET, GOLD_LAST_SLOT, GOLD_FALLBACK, STREAK_REWARDS,
   GOD_PACK_ONE_IN, GOD_SLOT, GOD_LAST_SLOT, GOD_FALLBACK, HUNT_REWARD, HUNT_CLASSES, HUNT_ODDS, LUCK_MIN_PACKS,
   DAILY_MISSIONS, DAILY_BONUS, WEEKLY_MISSIONS, WEEKLY_BONUS, ACHIEVEMENTS,
-  THEME_SLOTS, THEME_MIN_CARDS, THEME_POKEMON,
+  THEME_SLOTS, THEME_MIN_CARDS, THEME_POKEMON, SET_MILESTONES, setMilestoneReward, AUCTION,
+  EVENT_KINDS, EVENT_HOLO_ONE_IN, EVENT_HOLO_SLOT, EVENT_HOLO_FALLBACK, EVENT_PROMO,
 } from './progression.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -275,6 +276,43 @@ db.exec(`
     n INTEGER NOT NULL CHECK (n >= 0),
     PRIMARY KEY (user_id, set_id)
   );
+  -- Enchères : la carte est retirée du classeur du vendeur pendant la vente, l'offre en tête est déjà débitée
+  CREATE TABLE IF NOT EXISTS auctions (
+    id INTEGER PRIMARY KEY,
+    seller_id INTEGER NOT NULL REFERENCES users(id),
+    card_id TEXT NOT NULL,
+    start_price INTEGER NOT NULL,
+    top_bid INTEGER,
+    top_bidder INTEGER REFERENCES users(id),
+    bids INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open', -- open, sold, unsold, cancelled
+    ends_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    closed_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS auctions_status ON auctions(status, ends_at);
+  CREATE TABLE IF NOT EXISTS bids (
+    id INTEGER PRIMARY KEY,
+    auction_id INTEGER NOT NULL REFERENCES auctions(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    amount INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  -- Événements temporaires (voir EVENT_KINDS) ; set_id NULL = toutes les extensions
+  CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    set_id TEXT,
+    starts_at INTEGER NOT NULL,
+    ends_at INTEGER NOT NULL,
+    created_by INTEGER REFERENCES users(id),
+    created_at INTEGER NOT NULL
+  );
+  -- Annonces automatiques déjà faites (podium de la semaine…), pour ne pas les refaire
+  CREATE TABLE IF NOT EXISTS announces (
+    key TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS admin_log (
     id INTEGER PRIMARY KEY,
     admin_id INTEGER NOT NULL REFERENCES users(id),
@@ -425,6 +463,28 @@ const q = {
   topCards: db.prepare(`SELECT u.id, u.name, u.avatar, u.discord_id, COUNT(o.card_id) AS distinct_cards
                         FROM users u JOIN owned o ON o.user_id = u.id
                         GROUP BY u.id ORDER BY distinct_cards DESC LIMIT 10`),
+  ownedEvery: db.prepare('SELECT user_id, card_id, qty FROM owned'),
+  pullsSince: db.prepare('SELECT user_id, card_id FROM pulls WHERE created_at >= ? AND created_at < ?'),
+  huntsByUser: db.prepare('SELECT winner_id AS id, COUNT(*) AS n FROM hunts WHERE winner_id IS NOT NULL GROUP BY winner_id'),
+  godByUser: db.prepare('SELECT user_id AS id, COUNT(*) AS n FROM god_packs GROUP BY user_id'),
+  announced: db.prepare('SELECT 1 FROM announces WHERE key = ?'),
+  insertAnnounce: db.prepare('INSERT OR IGNORE INTO announces (key, created_at) VALUES (?, ?)'),
+  // Enchères
+  auctionById: db.prepare('SELECT * FROM auctions WHERE id = ?'),
+  insertAuction: db.prepare('INSERT INTO auctions (seller_id, card_id, start_price, ends_at, created_at) VALUES (?, ?, ?, ?, ?)'),
+  auctionsOpen: db.prepare('SELECT * FROM auctions WHERE status = \'open\' ORDER BY ends_at'),
+  auctionsDue: db.prepare('SELECT id FROM auctions WHERE status = \'open\' AND ends_at <= ?'),
+  auctionsClosed: db.prepare('SELECT * FROM auctions WHERE status != \'open\' ORDER BY closed_at DESC LIMIT 30'),
+  auctionsMine: db.prepare(`SELECT * FROM auctions WHERE status != 'open' AND (seller_id = ? OR top_bidder = ?) ORDER BY closed_at DESC LIMIT 30`),
+  auctionsOpenBy: db.prepare('SELECT COUNT(*) AS n FROM auctions WHERE seller_id = ? AND status = \'open\''),
+  auctionBid: db.prepare(`UPDATE auctions SET top_bid = ?, top_bidder = ?, bids = bids + 1, ends_at = ? WHERE id = ? AND status = 'open'`),
+  auctionClose: db.prepare('UPDATE auctions SET status = ?, closed_at = ? WHERE id = ? AND status = \'open\''),
+  insertBid: db.prepare('INSERT INTO bids (auction_id, user_id, amount, created_at) VALUES (?, ?, ?, ?)'),
+  // Événements
+  eventsActive: db.prepare('SELECT * FROM events WHERE starts_at <= ? AND ends_at > ? ORDER BY ends_at'),
+  eventsRecent: db.prepare('SELECT * FROM events ORDER BY id DESC LIMIT 20'),
+  insertEvent: db.prepare('INSERT INTO events (kind, set_id, starts_at, ends_at, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+  endEvent: db.prepare('UPDATE events SET ends_at = ? WHERE id = ? AND ends_at > ?'),
 };
 
 function tx(fn) {
@@ -660,6 +720,184 @@ function announceSpecial(user, packs, setName) {
   }
 }
 
+
+// ---------- Messages privés Discord (échanges, enchères) ----------
+// Envoyés par le bot HoloClub. Le joueur peut les couper dans « Personnaliser mon profil » (profile.dm = false).
+const dmChannels = new Map(); // discordId -> salon de MP
+function wantsDm(u) {
+  try { return (JSON.parse(u.profile || '{}') || {}).dm !== false; } catch { return true; }
+}
+async function dmUser(userOrId, content, embed) {
+  const u = typeof userOrId === 'object' ? userOrId : q.userById.get(userOrId);
+  if (!u || !wantsDm(u) || !/^\d{5,25}$/.test(u.discord_id)) return;
+  if (!DISCORD_TOKEN) { console.log(`MP Discord (pas de DISCORD_TOKEN, pas envoyé) à ${u.name} :`, content); return; }
+  const headers = { authorization: `Bot ${DISCORD_TOKEN}`, 'content-type': 'application/json' };
+  try {
+    let ch = dmChannels.get(u.discord_id);
+    if (!ch) {
+      const r = await fetch('https://discord.com/api/v10/users/@me/channels', {
+        method: 'POST', headers, body: JSON.stringify({ recipient_id: u.discord_id }), signal: AbortSignal.timeout(5000),
+      });
+      if (!r.ok) return;
+      ch = (await r.json()).id;
+      dmChannels.set(u.discord_id, ch);
+    }
+    const r = await fetch(`https://discord.com/api/v10/channels/${ch}/messages`, {
+      method: 'POST', headers, signal: AbortSignal.timeout(5000),
+      body: JSON.stringify({ content, ...(embed ? { embeds: [embed] } : {}), allowed_mentions: { parse: [] } }),
+    });
+    // 403 : le joueur a fermé ses MP (ou n'est plus sur le serveur), rien à faire
+    if (!r.ok && r.status !== 403) console.warn('MP Discord refusé :', r.status);
+  } catch (e) { console.warn('MP Discord :', e.message); }
+}
+const cardEmbed = (c, title, color = 0x8b5cf6) => (c ? { title, url: SHARE_URL, color, ...(c.image ? { thumbnail: { url: `${c.image}/low.webp` } } : {}) } : undefined);
+function tradeSummary(t) {
+  const n = list => JSON.parse(list).reduce((k, [, x]) => k + x, 0);
+  const side = (list, pp) => [n(list) ? `${n(list)} carte${n(list) > 1 ? 's' : ''}` : '', pp ? `${pp.toLocaleString('fr-FR')} Poképièces` : ''].filter(Boolean).join(' + ') || 'rien';
+  return `${side(t.give, t.give_pp)} contre ${side(t.want, t.want_pp)}`;
+}
+
+// ---------- Événements temporaires ----------
+const eventCache = { at: 0, list: [] };
+function activeEvents(now = Date.now()) {
+  if (now - eventCache.at > 5000) { eventCache.list = q.eventsActive.all(now, now); eventCache.at = now; }
+  return eventCache.list.filter(e => e.starts_at <= now && e.ends_at > now);
+}
+const eventFor = (kind, setId) => activeEvents().find(e => e.kind === kind && (!e.set_id || e.set_id === setId));
+// Prix d'un booster payé : -30 % pendant une promo (jamais sur le booster Mystère)
+function packPrice(set) {
+  return set.id !== MYSTERY.id && eventFor('promo', set.id) ? Math.max(1, Math.round(set.pack.price * EVENT_PROMO)) : set.pack.price;
+}
+function eventOut(e) {
+  const k = EVENT_KINDS[e.kind] || {};
+  return { id: e.id, kind: e.kind, label: k.label || e.kind, emoji: k.emoji || '🎉', desc: k.desc || '', setId: e.set_id || null,
+    setName: (e.set_id && SET.get(e.set_id)?.name) || null, startsAt: e.starts_at, endsAt: e.ends_at, endsIn: e.ends_at - Date.now() };
+}
+const parisDate = t => new Date(t).toLocaleString('fr-FR', { timeZone: 'Europe/Paris', weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+
+// ---------- Paliers de complétion des extensions ----------
+function setProgress(userId) {
+  const owned = new Set(q.ownedAll.all(userId).map(r => r.card_id));
+  const done = new Set(q.claimed.all(userId, 'always').map(r => r.key));
+  return catalog.sets.map(s => {
+    const total = s.cards.length;
+    let n = 0;
+    for (const c of s.cards) if (owned.has(c.id)) n++;
+    const milestones = SET_MILESTONES.map(m => {
+      const need = Math.ceil(total * m.pct / 100), key = `set:${s.id}:${m.pct}`, claimed = done.has(key);
+      return { pct: m.pct, label: m.label, need, key, reward: setMilestoneReward(m, total), claimed, ready: !claimed && n >= need };
+    });
+    return { set: s, owned: n, total, milestones };
+  });
+}
+
+// ---------- Classements (recalculés au plus une fois par minute) ----------
+function weekHits(weekKey) {
+  const per = new Map();
+  for (const r of q.pullsSince.all(parisMidnight(weekKey), parisMidnight(addDays(weekKey, 7)))) {
+    const c = CARD.get(r.card_id);
+    if (!c) continue;
+    const e = per.get(r.user_id) || { n: 0, best: null };
+    e.n++;
+    if (!e.best || RANK.indexOf(c.cls) < RANK.indexOf(e.best.cls)) e.best = c;
+    per.set(r.user_id, e);
+  }
+  return [...per].sort((a, b) => b[1].n - a[1].n || RANK.indexOf(a[1].best.cls) - RANK.indexOf(b[1].best.cls));
+}
+let boardCache = { at: 0, data: null };
+function boards() {
+  if (boardCache.data && Date.now() - boardCache.at < 60_000) return boardCache.data;
+  const users = new Map(q.allUsers.all().map(u => [u.id, u]));
+  const who = id => { const u = users.get(id); return u && { id: u.id, name: u.name, avatar: u.avatar }; };
+  const value = new Map(), perSet = new Map();
+  for (const r of q.ownedEvery.all()) {
+    const c = CARD.get(r.card_id);
+    if (!c) continue;
+    value.set(r.user_id, (value.get(r.user_id) || 0) + r.qty * (c.sell || 0));
+    let m = perSet.get(r.user_id);
+    if (!m) perSet.set(r.user_id, m = new Map());
+    m.set(c.setId, (m.get(c.setId) || 0) + 1);
+  }
+  const sets = [...perSet].map(([id, m]) => {
+    let done = 0, best = 0, bestSet = null;
+    for (const [sid, n] of m) {
+      const t = SET.get(sid).cards.length;
+      if (n >= t) done++;
+      if (n / t > best) { best = n / t; bestSet = SET.get(sid).name; }
+    }
+    return { ...who(id), done, best, bestSet };
+  }).filter(r => r.id).sort((a, b) => b.done - a.done || b.best - a.best).slice(0, 10);
+  const trophies = new Map();
+  for (const r of q.huntsByUser.all()) trophies.set(r.id, { hunts: r.n, gods: 0 });
+  for (const r of q.godByUser.all()) trophies.set(r.id, { hunts: trophies.get(r.id)?.hunts || 0, gods: r.n });
+  const data = {
+    value: [...value].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([id, v]) => ({ ...who(id), value: v })).filter(r => r.id),
+    sets,
+    week: weekHits(weekStartKey()).slice(0, 10).map(([id, e]) => ({ ...who(id), hits: e.n, best: cardOut(e.best) })).filter(r => r.id),
+    trophies: [...trophies].map(([id, t]) => ({ ...who(id), ...t })).filter(r => r.id)
+      .sort((a, b) => (b.hunts + b.gods) - (a.hunts + a.gods) || b.gods - a.gods).slice(0, 10),
+  };
+  boardCache = { at: Date.now(), data };
+  return data;
+}
+
+// Podium de la semaine passée, annoncé le lundi par le bot (une seule fois par semaine, sans mention)
+function announcePodium() {
+  const last = addDays(weekStartKey(), -7), key = `podium:${last}`;
+  if (q.announced.get(key)) return;
+  q.insertAnnounce.run(key, Date.now());
+  const top = weekHits(last).slice(0, 3).map(([id, e]) => ({ u: q.userById.get(id), ...e })).filter(r => r.u);
+  if (!top.length) return;
+  const medals = ['🥇', '🥈', '🥉'];
+  discordPost({
+    content: `🏆 **Podium de la semaine sur HoloClub** (cartes ultra rares ou mieux tirées)\n${top.map((r, i) =>
+      `${medals[i]} **${r.u.name}** : ${r.n} grosse${r.n > 1 ? 's' : ''} carte${r.n > 1 ? 's' : ''} · la plus belle : ${r.best.name}`).join('\n')}`,
+    embeds: [{ title: `🥇 ${top[0].best.name} · ${top[0].u.name}`, url: SHARE_URL, color: 0xffd700, image: { url: `${top[0].best.image}/high.webp` } }],
+    allowed_mentions: { parse: [] },
+  });
+}
+
+// ---------- Enchères ----------
+const minBid = a => (a.top_bid ? a.top_bid + Math.max(1, Math.ceil(a.top_bid * AUCTION.stepPct / 100)) : a.start_price);
+function auctionOut(a, meId) {
+  const c = CARD.get(a.card_id), seller = q.userById.get(a.seller_id), top = a.top_bidder ? q.userById.get(a.top_bidder) : null;
+  const person = u => u && { id: u.id, name: u.name, avatar: u.avatar };
+  return {
+    id: a.id, status: a.status, card: c ? cardOut(c) : { id: a.card_id, name: a.card_id }, startPrice: a.start_price, topBid: a.top_bid,
+    bids: a.bids, minBid: minBid(a), endsAt: a.ends_at, endsIn: a.ends_at - Date.now(), closedAt: a.closed_at, createdAt: a.created_at,
+    seller: person(seller), top: person(top), mine: a.seller_id === meId, leading: !!meId && a.top_bidder === meId,
+  };
+}
+function settleAuction(id) {
+  const r = tx(() => {
+    const a = q.auctionById.get(id);
+    if (!a || a.status !== 'open' || a.ends_at > Date.now()) return null;
+    if (q.auctionClose.run(a.top_bidder ? 'sold' : 'unsold', Date.now(), a.id).changes !== 1) return null;
+    if (!a.top_bidder) { giveCard(a.seller_id, a.card_id, 1); return { a }; }
+    giveCard(a.top_bidder, a.card_id, 1);
+    const fee = Math.floor(a.top_bid * AUCTION.feePct / 100);
+    changeCoins(a.seller_id, a.top_bid - fee, `enchere:${a.id}:vente`, 'pp');
+    return { a, fee };
+  });
+  if (!r) return;
+  const { a, fee } = r, c = CARD.get(a.card_id), name = c?.name || a.card_id;
+  notify(a.seller_id);
+  if (a.top_bidder) {
+    notify(a.top_bidder);
+    const winner = q.userById.get(a.top_bidder);
+    dmUser(a.top_bidder, `🔨 Tu as gagné l'enchère : **${name}** est dans ton classeur HoloClub (${a.top_bid.toLocaleString('fr-FR')} Poképièces).`, cardEmbed(c, `🔨 ${name}`, 0x22b455));
+    dmUser(a.seller_id, `🔨 **${name}** vendue à **${winner?.name}** pour ${a.top_bid.toLocaleString('fr-FR')} Poképièces (tu reçois ${(a.top_bid - fee).toLocaleString('fr-FR')} après ${AUCTION.feePct} % de frais).`, cardEmbed(c, `🔨 ${name}`, 0x22b455));
+  } else {
+    dmUser(a.seller_id, `🔨 Personne n'a enchéri sur **${name}** : la carte est revenue dans ton classeur HoloClub.`);
+  }
+}
+function settleDueAuctions() {
+  for (const { id } of q.auctionsDue.all(Date.now())) {
+    try { settleAuction(id); } catch (e) { console.warn(`Enchère ${id} :`, e.message); }
+  }
+}
+setInterval(settleDueAuctions, 20_000).unref();
+
 // ---------- HTTP ----------
 function send(res, status, body, headers = {}) {
   const isJson = typeof body !== 'string' && !Buffer.isBuffer(body);
@@ -797,7 +1035,12 @@ function winHunt(userId, hunt, c) {
   hunt.winner_id = userId;
   return true;
 }
-setInterval(() => { try { currentHunt(); } catch (e) { console.warn('Chasse :', e.message); } }, 10 * 60_000).unref();
+setInterval(() => {
+  try { currentHunt(); } catch (e) { console.warn('Chasse :', e.message); }
+  try { announcePodium(); } catch (e) { console.warn('Podium :', e.message); }
+}, 10 * 60_000).unref();
+// Premier démarrage avec le podium : on ne rattrape pas la semaine déjà passée (première annonce lundi prochain)
+if (!db.prepare("SELECT 1 FROM announces WHERE key LIKE 'podium:%'").get()) q.insertAnnounce.run(`podium:${addDays(weekStartKey(), -7)}`, Date.now());
 
 // ---------- Indice de chance (calcul incrémental depuis le journal des ouvertures) ----------
 const luckCache = new Map();
@@ -897,6 +1140,7 @@ function drawAndGive(userId, set, count, lastSlot = null) {
   const packs = [];
   const hunt = q.huntGet.get(weekStartKey()); // créée hors transaction (currentHunt) pour ne pas annoncer une chasse annulée
   const given = new Set(); // cartes holo ou mieux déjà sorties dans cette ouverture : pas deux fois la même (voir pickCard)
+  const holoEvent = Boolean(eventFor('holo', set.id));
   for (let i = 0; i < count; i++) {
     // God pack : toutes les cartes sont des holos ou mieux (jamais dans un booster doré)
     const god = !lastSlot && crypto.randomInt(GOD_PACK_ONE_IN) === 0;
@@ -909,14 +1153,21 @@ function drawAndGive(userId, set, count, lastSlot = null) {
     const replaceHit = draw => { seen = new Set([...given, ...cards.filter((_, j) => j !== hit).map(c => c.id)]); cards[hit] = draw(seen); };
     if (lastSlot) replaceHit(s => pickWeighted(pools, lastSlot, GOLD_FALLBACK, s));
     if (pity + 1 >= PITY_MAX && !cards.some(c => PITY_RESET.has(c.cls))) replaceHit(s => pickFrom(pools, PITY_CLASSES, s));
+    // Événement « Week-end holo » : une holo en plus, juste avant la dernière carte (pas dans un god pack ni un doré)
+    let bonusAt = -1;
+    if (!god && !lastSlot && holoEvent && crypto.randomInt(EVENT_HOLO_ONE_IN) === 0) {
+      const extra = pickWeighted(pools, EVENT_HOLO_SLOT, EVENT_HOLO_FALLBACK, new Set([...given, ...cards.map(c => c.id)]));
+      bonusAt = cards.length - 1;
+      cards.splice(bonusAt, 0, extra);
+    }
     for (const c of cards) if (NO_REPEAT_TIERS.has(CLASS_TIER[c.cls])) given.add(c.id);
     pity = cards.some(c => PITY_RESET.has(c.cls)) || pity + 1 >= PITY_MAX ? 0 : pity + 1;
     const out = [];
-    for (const c of cards) {
+    for (const [j, c] of cards.entries()) {
       q.addCard.run(userId, c.id);
       if (c.tier === 'X') q.insertPull.run(userId, c.id, Date.now());
       const found = winHunt(userId, hunt, c);
-      out.push(cardOut(c, { isNew: !before.has(c.id), ...(god ? { god: true } : {}), ...(found ? { hunt: true } : {}) }));
+      out.push(cardOut(c, { isNew: !before.has(c.id), ...(god ? { god: true } : {}), ...(found ? { hunt: true } : {}), ...(j === bonusAt ? { bonus: true } : {}) }));
       before.add(c.id);
     }
     packs.push(out);
@@ -1210,6 +1461,7 @@ const routes = {
     send(res, 200, {
       convert: { rate: CONVERT_RATE, min: CONVERT_MIN, max: CONVERT_DAY_MAX },
       dailyPoke: DAILY_POKE,
+      events: activeEvents().map(eventOut),
       favorites: u ? q.favsOf.all(u.id).map(r => r.set_id).filter(id => SET.has(id)) : [],
       mystery: {
         id: MYSTERY_SET.id, name: MYSTERY_SET.name, total: MYSTERY_SET.cards.length, sets: catalog.sets.length,
@@ -1218,7 +1470,7 @@ const routes = {
       sets: catalog.sets.map(s => ({
         id: s.id, name: s.name, logo: s.logo, serie: s.serie, serieName: s.serieName, releaseDate: s.releaseDate,
         total: s.cards.length, owned: s.cards.filter(c => owned.has(c.id)).length,
-        pack: { label: s.pack.label, price: s.pack.price, size: s.pack.size }, rates: s.rates,
+        pack: { label: s.pack.label, price: packPrice(s), basePrice: s.pack.price, size: s.pack.size }, rates: s.rates,
         cover: s.cards.find(c => c.tier === 'X')?.image || s.cards.find(c => c.image)?.image || null,
       })),
     });
@@ -1254,15 +1506,16 @@ const routes = {
         const wasFull = fp.freePacks >= FREE_PACK_MAX; // le minuteur repart dès qu'on passe sous le maximum
         q.setFreePacks.run(fp.freePacks - freeUsed, wasFull ? Date.now() : fp.freeAt, u.id);
       }
+      const price = packPrice(set); // -30 % pendant une promo
       if (paid > 0) {
         const p = q.userById.get(u.id).pokepieces;
-        if (p < paid * set.pack.price) {
-          throw new HttpError(400, `Pas assez de Poképièces : ${paid} booster${paid > 1 ? 's' : ''} à payer = ${paid * set.pack.price} Poképièces`);
+        if (p < paid * price) {
+          throw new HttpError(400, `Pas assez de Poképièces : ${paid} booster${paid > 1 ? 's' : ''} à payer = ${paid * price} Poképièces`);
         }
-        changeCoins(u.id, -paid * set.pack.price, `booster:${set.id}${paid > 1 ? ` x${paid}` : ''}`, 'pp');
+        changeCoins(u.id, -paid * price, `booster:${set.id}${paid > 1 ? ` x${paid}` : ''}`, 'pp');
       }
       const packs = drawAndGive(u.id, set, count);
-      q.insertOpen.run(u.id, set.id, count, pocketUsed + freeUsed, paid * set.pack.price, JSON.stringify(packs.map(p => p.map(c => c.id))), Date.now());
+      q.insertOpen.run(u.id, set.id, count, pocketUsed + freeUsed, paid * price, JSON.stringify(packs.map(p => p.map(c => c.id))), Date.now());
       const after = q.userById.get(u.id);
       return { packs, cards: packs[0], freeUsed: pocketUsed + freeUsed, pocketUsed, paid, pokepieces: after.pokepieces, ...freePacksOf(after),
         pocketPacks: after.pocket_packs, setPacks: setPacksMap(u.id),
@@ -1371,6 +1624,8 @@ const routes = {
     const u = targetUser(req, url);
     const owned = new Set(q.ownedAll.all(u.id).map(r => r.card_id));
     const ORDER = Object.keys(CLASS_LABEL);
+    // Paliers de récompense : seulement pour son propre classeur
+    const steps = u.id === currentUser(req).id ? new Map(setProgress(u.id).map(p => [p.set.id, p.milestones])) : null;
     send(res, 200, catalog.sets.map(s => {
       const by = {};
       let n = 0;
@@ -1384,8 +1639,34 @@ const routes = {
         cover: s.cards.find(c => c.tier === 'X')?.image || s.cards[0]?.image || null,
         total: s.cards.length, owned: n,
         byClass: ORDER.filter(k => by[k]).map(k => [k, by[k][0], by[k][1]]),
+        ...(steps ? { milestones: steps.get(s.id).map(({ pct, label, need, reward, claimed, ready }) => ({ pct, label, need, reward, claimed, ready })) } : {}),
       };
     }));
+  },
+
+  // Récompense d'un palier d'extension (50 %, 75 %, 100 %), ou de tous les paliers atteints ({ all: true })
+  'POST /api/set-reward': async (req, res) => {
+    const u = requireUser(req);
+    const body = await readJson(req);
+    const total = { pp: 0, free: 0, gold: 0 };
+    const claimed = tx(() => {
+      const list = setProgress(u.id).flatMap(p => p.milestones.map(m => ({ ...m, set: p.set })))
+        .filter(m => (body.all ? true : m.set.id === body.setId && m.pct === Number(body.pct)));
+      if (!body.all && !list.length) throw new HttpError(404, 'Palier inconnu');
+      if (!body.all && list[0].claimed) throw new HttpError(400, 'Déjà récupéré');
+      if (!body.all && !list[0].ready) throw new HttpError(400, `Il te faut ${list[0].need} cartes de ${list[0].set.name}`);
+      const ready = list.filter(m => m.ready);
+      if (!ready.length) throw new HttpError(400, 'Aucun palier à récupérer');
+      for (const m of ready) {
+        q.insertClaim.run(u.id, m.key, 'always', Date.now());
+        grant(u.id, m.reward, `extension:${m.set.id}:${m.pct}`);
+        for (const k of Object.keys(total)) total[k] += m.reward[k] || 0;
+      }
+      return ready.length;
+    });
+    notify(u.id);
+    const after = q.userById.get(u.id);
+    send(res, 200, { claimed, reward: total, ...publicUser(after) });
   },
 
   'GET /api/collection': (req, res, url) => {
@@ -1530,6 +1811,8 @@ const routes = {
       custom: profileOf(u),
       luck: luckOf(u.id), luckMin: LUCK_MIN_PACKS, huntsWon: q.huntsWon.get(u.id).n, godPacks: q.godCount.get(u.id).n,
       completion: st.distinct_cards / total, catalogSize: total,
+      setsDone: setProgress(u.id).filter(p => p.owned >= p.total).map(p => ({ id: p.set.id, name: p.set.name, logo: p.set.logo })),
+      ...(u.id === me.id ? { dm: wantsDm(u) } : {}),
       showcase: showcaseOf(u.id),
       wishlist: q.wishOf.all(u.id).slice(0, 30).map(r => CARD.get(r.card_id) && cardOut(CARD.get(r.card_id))).filter(Boolean),
       pulls: q.userPulls.all(u.id).map(r => CARD.get(r.card_id) && { ...cardOut(CARD.get(r.card_id)), at: r.created_at }).filter(Boolean),
@@ -1553,6 +1836,7 @@ const routes = {
     if ('color' in body) { if (!PROFILE_COLORS.includes(body.color)) throw new HttpError(400, 'Couleur inconnue'); patch.color = body.color; }
     if ('banner' in body) { if (!PROFILE_BANNERS.includes(body.banner)) throw new HttpError(400, 'Bannière inconnue'); patch.banner = body.banner; }
     if ('type' in body) { if (!PROFILE_TYPES.includes(body.type)) throw new HttpError(400, 'Type inconnu'); patch.type = body.type; }
+    if ('dm' in body) patch.dm = body.dm !== false; // messages privés Discord (échanges, enchères)
     if ('fav' in body) {
       if (body.fav && !(q.ownedOne.get(u.id, body.fav)?.qty > 0)) throw new HttpError(400, 'Tu ne possèdes pas cette carte');
       patch.fav = body.fav || '';
@@ -1605,7 +1889,9 @@ const routes = {
     const r = q.insertTrade.run(u.id, to.id, JSON.stringify(give), JSON.stringify(want), givePP, wantPP,
       String(body.message || '').trim().slice(0, 140) || null, now, now);
     notify(to.id);
-    send(res, 200, { id: Number(r.lastInsertRowid) });
+    const t = q.tradeById.get(Number(r.lastInsertRowid));
+    dmUser(to, `⇄ **${u.name}** te propose un échange sur HoloClub : ${tradeSummary(t)}.${t.message ? ` « ${t.message} »` : ''} Va dans l'onglet Échanges pour répondre.`);
+    send(res, 200, { id: t.id });
   },
 
   // Accepter (le destinataire), refuser (le destinataire) ou annuler (l'auteur)
@@ -1636,6 +1922,8 @@ const routes = {
     }
     notify(t.from_user);
     notify(t.to_user);
+    if (action === 'accept') dmUser(t.from_user, `✅ **${u.name}** a accepté ton échange sur HoloClub (${tradeSummary(t)}).`);
+    if (action === 'refuse') dmUser(t.from_user, `❌ **${u.name}** a refusé ton échange sur HoloClub (${tradeSummary(t)}).`);
     send(res, 200, tradeOut({ ...q.tradeById.get(t.id), ...q.tradesOf.all(u.id, u.id).find(x => x.id === t.id) }, u.id));
   },
 
@@ -1726,11 +2014,135 @@ const routes = {
     })));
   },
 
+  // --- Enchères ---
+  'GET /api/auctions': (req, res) => {
+    const u = requireUser(req);
+    settleDueAuctions();
+    send(res, 200, {
+      open: q.auctionsOpen.all().map(a => auctionOut(a, u.id)),
+      mine: q.auctionsMine.all(u.id, u.id).map(a => auctionOut(a, u.id)),
+      recent: q.auctionsClosed.all().filter(a => a.status === 'sold').slice(0, 12).map(a => auctionOut(a, u.id)),
+      rules: AUCTION,
+    });
+  },
+
+  // Mettre une de ses cartes aux enchères : elle quitte le classeur jusqu'à la fin de la vente
+  'POST /api/auctions': async (req, res) => {
+    const u = requireUser(req);
+    const { cardId, price, hours } = await readJson(req);
+    const c = CARD.get(cardId);
+    if (!c) throw new HttpError(400, 'Carte inconnue');
+    const p = Number(price), h = Number(hours);
+    if (!Number.isInteger(p) || p < AUCTION.minPrice || p > AUCTION.maxPrice) throw new HttpError(400, `Prix de départ : entre ${AUCTION.minPrice} et ${AUCTION.maxPrice.toLocaleString('fr-FR')} Poképièces`);
+    if (!AUCTION.durations.includes(h)) throw new HttpError(400, 'Durée invalide');
+    const a = tx(() => {
+      if (q.auctionsOpenBy.get(u.id).n >= AUCTION.maxOpen) throw new HttpError(400, `${AUCTION.maxOpen} ventes en cours au maximum`);
+      if (q.lockOne.get(u.id, c.id)) throw new HttpError(400, `${c.name} est verrouillée 🔒 : retire le cadenas pour la vendre`);
+      if (!(q.ownedOne.get(u.id, c.id)?.qty > 0)) throw new HttpError(400, 'Tu ne possèdes pas cette carte');
+      takeCard(u.id, c.id, 1);
+      const now = Date.now();
+      return q.auctionById.get(Number(q.insertAuction.run(u.id, c.id, p, now + h * 3_600_000, now).lastInsertRowid));
+    });
+    console.log(`Enchère ${a.id} : ${u.name} vend ${c.name} (départ ${p}, ${h} h)`);
+    send(res, 200, auctionOut(a, u.id));
+  },
+
+  'POST /api/auctions/bid': async (req, res) => {
+    const u = requireUser(req);
+    const body = await readJson(req);
+    const amount = Number(body.amount);
+    const r = tx(() => {
+      const a = q.auctionById.get(Number(body.id));
+      if (!a) throw new HttpError(404, 'Enchère introuvable');
+      if (a.status !== 'open' || a.ends_at <= Date.now()) throw new HttpError(409, 'Cette enchère est terminée');
+      if (a.seller_id === u.id) throw new HttpError(400, 'Tu ne peux pas enchérir sur ta propre vente');
+      if (a.top_bidder === u.id) throw new HttpError(400, 'Tu as déjà la meilleure offre');
+      const min = minBid(a);
+      if (!Number.isInteger(amount) || amount < min) throw new HttpError(400, `Offre minimum : ${min.toLocaleString('fr-FR')} Poképièces`);
+      if (amount > 10_000_000) throw new HttpError(400, 'Offre trop grande');
+      changeCoins(u.id, -amount, `enchere:${a.id}`, 'pp'); // refusé si pas assez de Poképièces
+      if (a.top_bidder) changeCoins(a.top_bidder, a.top_bid, `enchere:${a.id}:remboursement`, 'pp');
+      const now = Date.now();
+      const endsAt = Math.max(a.ends_at, now + AUCTION.snipeMs); // offre de dernière minute : on prolonge
+      q.auctionBid.run(amount, u.id, endsAt, a.id);
+      q.insertBid.run(a.id, u.id, amount, now);
+      return { prev: a.top_bidder, prevBid: a.top_bid, a: q.auctionById.get(a.id) };
+    });
+    notify(u.id);
+    if (r.prev) {
+      notify(r.prev);
+      const c = CARD.get(r.a.card_id);
+      dmUser(r.prev, `🔨 **${u.name}** a fait une meilleure offre que toi sur **${c?.name}** : ${amount.toLocaleString('fr-FR')} Poképièces. Tes ${r.prevBid.toLocaleString('fr-FR')} Poképièces t'ont été rendues.`, cardEmbed(c, `🔨 ${c?.name}`, 0xff7a1a));
+    }
+    send(res, 200, { auction: auctionOut(r.a, u.id), pokepieces: q.userById.get(u.id).pokepieces });
+  },
+
+  // Retirer sa vente (seulement tant que personne n'a enchéri)
+  'POST /api/auctions/cancel': async (req, res) => {
+    const u = requireUser(req);
+    const { id } = await readJson(req);
+    tx(() => {
+      const a = q.auctionById.get(Number(id));
+      if (!a || a.seller_id !== u.id) throw new HttpError(404, 'Enchère introuvable');
+      if (a.status !== 'open') throw new HttpError(409, 'Cette enchère est terminée');
+      if (a.bids > 0) throw new HttpError(400, 'Quelqu\'un a déjà enchéri : la vente ne peut plus être retirée');
+      q.auctionClose.run('cancelled', Date.now(), a.id);
+      giveCard(u.id, a.card_id, 1);
+    });
+    send(res, 200, { ok: true });
+  },
+
+  // --- Événements (admin) ---
+  'GET /api/admin/events': (req, res) => {
+    requireAdmin(req);
+    send(res, 200, { kinds: EVENT_KINDS, events: q.eventsRecent.all().map(eventOut) });
+  },
+
+  'POST /api/admin/events': async (req, res) => {
+    const admin = requireAdmin(req);
+    const body = await readJson(req);
+    const kind = EVENT_KINDS[body.kind] ? body.kind : null;
+    if (!kind) throw new HttpError(400, 'Type d\'événement inconnu');
+    const hours = Number(body.hours);
+    if (!Number.isInteger(hours) || hours < 1 || hours > 168) throw new HttpError(400, 'Durée : entre 1 et 168 heures');
+    let setId = null;
+    if (body.setId === 'random') {
+      const list = catalog.sets.filter(s => s.serie !== 'tcgp' || kind === 'promo');
+      setId = list[crypto.randomInt(list.length)].id;
+    } else if (body.setId) {
+      if (!SET.has(body.setId)) throw new HttpError(400, 'Extension inconnue');
+      setId = body.setId;
+    }
+    if (activeEvents().some(e => e.kind === kind)) throw new HttpError(400, `Un événement « ${EVENT_KINDS[kind].label} » est déjà en cours`);
+    const now = Date.now(), ends = now + hours * 3_600_000;
+    const id = Number(q.insertEvent.run(kind, setId, now, ends, admin.id, now).lastInsertRowid);
+    eventCache.at = 0;
+    q.insertAdminLog.run(admin.id, admin.id, 0, 0, `événement : ${EVENT_KINDS[kind].label}${setId ? ` (${SET.get(setId).name})` : ''}, ${hours} h`, now);
+    const k = EVENT_KINDS[kind];
+    if (body.announce !== false) {
+      discordPost({
+        content: `${k.emoji} **${k.label} sur HoloClub !** ${k.desc} ${setId ? `sur **${SET.get(setId).name}**` : 'sur toutes les extensions'}, jusqu'à ${parisDate(ends)}.`,
+        allowed_mentions: { parse: [] },
+      });
+    }
+    send(res, 200, eventOut(q.eventsRecent.all().find(e => e.id === id)));
+  },
+
+  'POST /api/admin/events/end': async (req, res) => {
+    const admin = requireAdmin(req);
+    const { id } = await readJson(req);
+    if (q.endEvent.run(Date.now(), Number(id), Date.now()).changes !== 1) throw new HttpError(400, 'Événement déjà terminé');
+    eventCache.at = 0;
+    q.insertAdminLog.run(admin.id, admin.id, 0, 0, `événement ${id} arrêté`, Date.now());
+    send(res, 200, { ok: true });
+  },
+
   'GET /api/leaderboard': (req, res) => {
     // Avec Lecaz, le classement des riches est celui du casino (/classement sur Discord)
     const luck = q.allUsers.all().map(r => ({ ...r, ...luckOf(r.id) }))
       .filter(r => r.packs >= LUCK_MIN_PACKS && r.luck !== null).sort((a, b) => b.luck - a.luck);
-    send(res, 200, { coins: LECAZ ? null : q.topCoins.all(), cards: q.topCards.all(), luck, luckMin: LUCK_MIN_PACKS });
+    send(res, 200, { coins: LECAZ ? null : q.topCoins.all(), cards: q.topCards.all(), luck, luckMin: LUCK_MIN_PACKS, ...boards(),
+      weekEndsIn: parisMidnight(addDays(weekStartKey(), 7)) - Date.now() });
   },
 
   'GET /api/feed': (req, res) => {

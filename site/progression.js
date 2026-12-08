@@ -89,3 +89,37 @@ export const THEME_POKEMON = [
   'Kyogre', 'Dialga', 'Palkia', 'Zekrom', 'Reshiram', 'Celebi', 'Jirachi', 'Deoxys', 'Suicune', 'Entei', 'Raikou',
   'Metalosse', 'Démolosse', 'Cizayox', 'Scarabrute', 'Galeking', 'Mimiqui', 'Sinistrail', 'Miaouss', 'Grodoudou',
 ];
+
+// Récompenses de complétion d'une extension, par palier (part des cartes possédées). Les Poképièces sont
+// proportionnelles au nombre de cartes de l'extension (arrondies à la dizaine, 50 au moins).
+export const SET_MILESTONES = [
+  { pct: 50, ppPerCard: 2, label: 'Moitié' },
+  { pct: 75, ppPerCard: 3, free: 3, label: 'Trois quarts' },
+  { pct: 100, ppPerCard: 8, gold: 2, label: 'Complète' },
+];
+export function setMilestoneReward(m, total) {
+  return { pp: Math.max(50, Math.round(m.ppPerCard * total / 10) * 10), ...(m.free ? { free: m.free } : {}), ...(m.gold ? { gold: m.gold } : {}) };
+}
+
+// Enchères entre joueurs (en Poképièces). La carte est mise de côté pendant la vente, chaque offre est débitée tout de suite
+// (l'offre précédente est remboursée). Une offre dans les dernières minutes prolonge la vente (pas de vol à la dernière seconde).
+export const AUCTION = {
+  durations: [1, 6, 24, 48],   // heures
+  maxOpen: 5,                  // ventes en cours par joueur
+  minPrice: 1, maxPrice: 1_000_000,
+  stepPct: 5,                  // une offre dépasse la précédente d'au moins 5 % (1 Poképièce au moins)
+  feePct: 5,                   // part retenue sur la vente
+  snipeMs: 2 * 60_000,         // une offre à moins de 2 min de la fin repousse la fin à 2 min
+};
+
+// Événements temporaires lancés par un admin (sur toutes les extensions ou une seule)
+//  - holo : 1 booster sur 3 contient une holo en plus (juste avant la dernière carte)
+//  - promo : boosters payés en Poképièces moins chers (pas plus bas : ouvrir puis revendre ne doit jamais rapporter)
+export const EVENT_KINDS = {
+  holo: { label: 'Week-end holo', emoji: '✨', desc: '1 booster sur 3 contient une holo en plus' },
+  promo: { label: 'Promo boosters', emoji: '🏷️', desc: 'Boosters à -30 %' },
+};
+export const EVENT_HOLO_ONE_IN = 3;
+export const EVENT_HOLO_SLOT = { RH: 55, H1: 45 };
+export const EVENT_HOLO_FALLBACK = ['RH', 'H1', 'R', 'U', 'C'];
+export const EVENT_PROMO = 0.7;

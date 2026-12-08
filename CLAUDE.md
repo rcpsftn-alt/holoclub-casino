@@ -13,6 +13,9 @@ Réponds en français.
   - `progression.js` : série de connexion, missions (jour/semaine), succès, pity (hyper rare garantie), booster doré, booster du jour (un seul Pokémon). Progression recalculée depuis `opens`, `trades`, `wishlist` ; récompenses notées dans `claims`.
   - God pack (1/2000, table `god_packs`), chasse de la semaine (table `hunts`, prime une seule fois), indice de chance (calculé depuis `opens`). Annonces par le bot dans `DISCORD_ANNOUNCE_CHANNEL` (aucune mention, pas de @everyone).
   - Social : profils publics, vitrine (`showcase`), wishlist, échanges (`trades`, tout revérifié à l'acceptation).
+  - Enchères (`auctions`, `bids`) : carte retirée du classeur pendant la vente, offre débitée tout de suite (la précédente rendue), 5 % de frais, réglages `AUCTION` dans progression.js.
+  - Paliers d'extension 50/75/100 % (`SET_MILESTONES`, notés dans `claims` : `set:<id>:<pct>`), classements (hits de la semaine, valeur du classeur, extensions complètes, trophées) et podium annoncé le lundi (table `announces`).
+  - Événements lancés depuis l'Admin (`events`) : Week-end holo (1 booster sur 3 a une holo en plus) et Promo (-30 %, jamais moins). MP Discord du bot pour les échanges et enchères (coupables dans le profil).
   - `public/` : front en JS natif (app.js, style.css), mobile d'abord, PWA.
   - `scripts/demo-cards.js` fait un faux catalogue sans images.
 - `bot/` : discord.js v14. Ne stocke rien : appelle `/api/bot/*` du site avec `Authorization: Bearer BOT_SECRET`.
