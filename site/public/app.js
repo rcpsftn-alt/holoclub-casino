@@ -1205,13 +1205,29 @@ function tear() {
   setTimeout(() => {
     pack.remove();
     if (opening.multi) return showMulti();
-    $('.opening-actions', ov).innerHTML = '<button class="btn" data-action="reveal-all">Tout révéler</button>';
+    renderDealActions();
     dealCard();
   }, 1250);
 }
 
+// Booster à l'unité : « Aller aux 3 dernières » saute les communes (les grosses cartes sortent à la fin)
+const LAST_CARDS = 3;
+function renderDealActions() {
+  const skip = opening.cards.length > LAST_CARDS && opening.i < opening.cards.length - LAST_CARDS;
+  $('.opening-actions', ov).innerHTML = `${skip ? `<button class="btn btn-holo" data-action="skip-last">Aller aux ${LAST_CARDS} dernières</button>` : ''}
+    <button class="btn" data-action="reveal-all">Tout révéler</button>`;
+}
+function skipToLast() {
+  const target = opening.cards.length - LAST_CARDS;
+  if (opening.i >= target) return;
+  $('.flip', ov)?.classList.add('leaving');
+  opening.i = target;
+  setTimeout(dealCard, 200);
+}
+
 function dealCard() {
   const c = opening.cards[opening.i];
+  renderDealActions();
   opening.revealed = false;
   ov.classList.remove('rare', 'ultra');
   const glow = c.tier === 'X' || c.tier === 'H' ? `glow-${c.tier}` : '';
@@ -1396,7 +1412,7 @@ zoom.addEventListener('click', e => { if (!e.target.closest('.flipcard, .rates-b
 
 // ---------- Clics ----------
 let sellArmed = false;
-const HUMAN_ONLY = new Set(['open', 'open10', 'open-gold', 'open-theme', 'tear', 'flip', 'reveal-all', 'again', 'again-gold', 'sell']);
+const HUMAN_ONLY = new Set(['open', 'open10', 'open-gold', 'open-theme', 'tear', 'flip', 'reveal-all', 'skip-last', 'again', 'again-gold', 'sell']);
 document.addEventListener('click', async e => {
   const el = e.target.closest('[data-action]');
   if (!el) return;
@@ -1407,6 +1423,7 @@ document.addEventListener('click', async e => {
   if (a === 'tear') return tear();
   if (a === 'flip') return flip();
   if (a === 'reveal-all') return showRecap();
+  if (a === 'skip-last') return skipToLast();
   if (a === 'close-opening') return closeOpening();
   if (a === 'again') { const { setId, multi, set } = opening; ov.classList.remove('recap-mode'); return openPack(setId, state.me.freePacks > 0 || pocketFor(set) > 0, multi ? 10 : 1); }
   if (a === 'open10') return openPack(el.dataset.set, true, 10);

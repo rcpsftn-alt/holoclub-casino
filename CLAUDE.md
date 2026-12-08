@@ -26,7 +26,12 @@ Réponds en français.
   (`127.0.0.1:8788`, jamais exposé par un tunnel, clé `LECAZ_SECRET` = `HOLOCLUB_SECRET` côté Lecaz).
 - Conversion : débit Lecaz d'abord, puis crédit des Poképièces ; remboursement Lecaz si le crédit échoue.
 - Sans `LECAZ_URL`/`LECAZ_SECRET`, le site retombe sur ses propres CasinoCoins (`users.coins`) et `bot/`.
-- Hébergement actuel : `scripts/heberger-mac.sh` (tunnel Cloudflare + site, adresse qui change à chaque lancement).
+- Hébergement actuel (depuis le 08/12/2026) : VPS Hetzner CPX02 (Helsinki, Ubuntu 26.04, 1 vCPU, 1 Go + 2 Go de swap), alias SSH `holoclub` (root, clé `~/.ssh/holoclub`).
+  - Site : `/opt/holoclub` (service `holoclub`, port 3000), bot vitrine : service `holoclub-presence`, Lecaz : `/opt/lecaz/casino_bot` (service `lecaz`, API web 8787, lien 8788 en local uniquement). Tout tourne sous l'utilisateur `holo`.
+  - Caddy (HTTPS automatique) : `https://5-222-92-80.sslip.io` → site, `https://lecaz.5-222-92-80.sslip.io` → API web de Lecaz. Pare-feu ufw + Hetzner : 22, 80, 443.
+  - Liens fixes GitHub Pages : `rcpsftn-alt/holoclub` (adresse.json) et `rcpsftn-alt/lecaz` (config.json) pointent vers le VPS.
+  - Mise à jour du code : `scripts/deployer-vps.sh` (`--cartes` pour data/cards.json). Sauvegarde des deux bases chaque nuit à 4 h 30 dans `/var/backups/holoclub` (14 jours).
+  - Ne plus lancer `scripts/heberger-mac.sh` ni Lecaz sur le Mac (deux bots en même temps, bases qui divergent).
 
 ## Règles à respecter
 - Les boosters s'ouvrent uniquement sur le site, jamais sur Discord.
