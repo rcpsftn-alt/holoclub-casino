@@ -75,18 +75,44 @@ await mapLimit(toFetch, 8, async id => {
 });
 console.log('');
 
+// Extension pas encore traduite chez TCGdex (liste française vide, ex. les dernières de TCG Pocket) :
+// on prend les cartes anglaises, avec la rareté traduite et le nom français du Pokémon quand on le connaît
+// (même nom anglais sur une autre carte qui existe dans les deux langues).
+const needEn = [...raw.values()].some(({ fr, en }) => fr && !fr.cards?.length && en?.cards?.length);
+const RARITY_FR = {
+  'one diamond': 'Un Diamant', 'two diamond': 'Deux Diamants', 'three diamond': 'Trois Diamants', 'four diamond': 'Quatre Diamants',
+  'one star': 'Une Étoile', 'two star': 'Deux Étoiles', 'three star': 'Trois Étoiles', 'one shiny': 'Un Chromatique',
+  'two shiny': 'Deux Chromatiques', 'crown': 'Couronne', 'common': 'Commune', 'uncommon': 'Peu Commune', 'rare': 'Rare',
+  'double rare': 'Double rare', 'ultra rare': 'Ultra Rare', 'illustration rare': 'Illustration rare',
+  'special illustration rare': 'Illustration spéciale rare', 'hyper rare': 'Hyper rare', 'mega hyper rare': 'Méga Hyper Rare',
+};
+const rarityEnOf = new Map(), nameFr = new Map();
+if (needEn) {
+  process.stdout.write('Extensions pas encore traduites : raretés et noms anglais… ');
+  await mapLimit(await get(`${API}/en/rarities`), 6, async name => {
+    const d = await get(`${API}/en/rarities/${encodeURIComponent(name)}`);
+    for (const c of d?.cards || []) rarityEnOf.set(c.id, RARITY_FR[name.toLowerCase()] || name);
+  });
+  const [enAll, frAll] = await Promise.all([get(`${API}/en/cards`), get(`${API}/fr/cards`)]);
+  const frById = new Map(frAll.map(c => [c.id, c.name]));
+  for (const c of enAll) if (frById.has(c.id) && !nameFr.has(c.name)) nameFr.set(c.name, frById.get(c.id));
+  console.log(`${nameFr.size} noms traduits`);
+}
+
 function buildSet(id) {
   const { fr, en } = raw.get(id) || {};
   if (!fr) return null;
   const enImage = new Map((en?.cards || []).filter(c => c.image).map(c => [c.localId, c.image]));
   const cards = [];
-  for (const c of fr.cards) {
+  const fromEn = !fr.cards?.length && en?.cards?.length;
+  for (const c of fromEn ? en.cards : fr.cards) {
     if (ENERGY.has(c.id)) continue; // pas d'énergies dans HoloClub
-    const image = c.image || enImage.get(c.localId);
+    const image = fromEn ? c.image : c.image || enImage.get(c.localId);
     if (!image) continue;
-    const rarity = rarityOf.get(c.id) || 'Commune';
+    const rarity = (fromEn ? rarityEnOf.get(c.id) : rarityOf.get(c.id)) || 'Commune';
     const cls = classFromRarity(rarity);
-    cards.push({ id: c.id, name: c.name, number: c.localId, image, rarity, cls, tier: CLASS_TIER[cls], ...(c.image ? {} : { lang: 'en' }) });
+    const name = fromEn ? nameFr.get(c.name) || c.name : c.name;
+    cards.push({ id: c.id, name, number: c.localId, image, rarity, cls, tier: CLASS_TIER[cls], ...(fromEn || !c.image ? { lang: 'en' } : {}) });
   }
   // Logos possibles, vérifiés plus bas (certains n'existent qu'en .png ou qu'en anglais)
   const logos = [fr.logo, en?.logo].filter(Boolean).flatMap(l => [`${l}.webp`, `${l}.png`]);
