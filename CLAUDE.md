@@ -29,12 +29,13 @@ Réponds en français.
   (`127.0.0.1:8788`, jamais exposé par un tunnel, clé `LECAZ_SECRET` = `HOLOCLUB_SECRET` côté Lecaz).
 - Conversion : débit Lecaz d'abord, puis crédit des Poképièces ; remboursement Lecaz si le crédit échoue.
 - Sans `LECAZ_URL`/`LECAZ_SECRET`, le site retombe sur ses propres CasinoCoins (`users.coins`) et `bot/`.
-- Hébergement actuel (depuis le 08/12/2026) : VPS Hetzner CPX02 (Helsinki, Ubuntu 26.04, 1 vCPU, 1 Go + 2 Go de swap), alias SSH `holoclub` (root, clé `~/.ssh/holoclub`).
-  - Site : `/opt/holoclub` (service `holoclub`, port 3000), bot vitrine : service `holoclub-presence`, Lecaz : `/opt/lecaz/casino_bot` (service `lecaz`, API web 8787, lien 8788 en local uniquement). Tout tourne sous l'utilisateur `holo`.
-  - Caddy (HTTPS automatique) : `https://5-222-92-80.sslip.io` → site, `https://lecaz.5-222-92-80.sslip.io` → API web de Lecaz. Pare-feu ufw + Hetzner : 22, 80, 443.
-  - Liens fixes GitHub Pages : `rcpsftn-alt/holoclub` (adresse.json) et `rcpsftn-alt/lecaz` (config.json) pointent vers le VPS.
-  - Mise à jour du code : `scripts/deployer-vps.sh` (`--cartes` pour data/cards.json). Sauvegarde des deux bases chaque nuit à 4 h 30 dans `/var/backups/holoclub` (14 jours).
-  - Ne plus lancer `scripts/heberger-mac.sh` ni Lecaz sur le Mac (deux bots en même temps, bases qui divergent).
+- Hébergement actuel (depuis le 08/12/2026 au soir) : panel Pterodactyl de Léo (http://45.141.21.23, VPS North Host administré par I2ko, compte admin Rift BDE).
+  - Un seul serveur « HoloClub » (nest HoloClub, egg `scripts/ptero-egg-holoclub.json`, image yolks python_3.14, 2 Go, 2 cœurs, 5 Go, port 26100 inutilisé) lance site + bot vitrine + Lecaz via `scripts/heberger-ptero.sh`.
+  - Dossiers du serveur : `holoclub/` (ce dépôt + .env), `lecaz/` (casino_bot + .env, `WEB_GIT_PUSH=0`), `tools/` (Node, cloudflared, venv), `logs/`, `sauvegardes/` (les deux bases chaque nuit à 4 h 30, 14 jours).
+  - HTTPS : tunnel Cloudflare gratuit (adresse qui change à chaque démarrage), publiée dans `rcpsftn-alt/holoclub` (adresse.json) avec `GITHUB_TOKEN` du .env. Le site web de Lecaz n'existe plus (cloudflared hors de sa vue).
+  - Mise à jour du code : envoyer une archive par le gestionnaire de fichiers du panel puis Restart (pas encore de script). Console : `status`, `adresse`, `sauvegarde`, `stop`.
+  - Règle d'I2ko : demander avant toute action sur le panel ; ne jamais toucher aux autres serveurs (Rift, Rift BetterMc), eggs ou réglages du node.
+- Ancien hébergement : VPS Hetzner (alias SSH `holoclub`), services `holoclub`, `holoclub-presence`, `lecaz` arrêtés et désactivés, données intactes (copie de bascule dans `/var/backups/holoclub/avant-ptero-*`). Caddy y redirige l'ancienne adresse vers le lien fixe. Ne pas les relancer (deux bots en même temps, bases qui divergent), pas plus que `scripts/heberger-mac.sh`.
 
 ## Règles à respecter
 - Les boosters s'ouvrent uniquement sur le site, jamais sur Discord.

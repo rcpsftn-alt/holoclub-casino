@@ -1,0 +1,31 @@
+{
+    "_comment": "Egg Pterodactyl pour HoloClub (site + bot vitrine) et le bot casino Lecaz. Voir scripts/heberger-ptero.sh",
+    "meta": {
+        "version": "PTDL_v2",
+        "update_url": null
+    },
+    "exported_at": "2026-12-08T22:00:00+01:00",
+    "name": "HoloClub",
+    "author": "holoclub@localhost",
+    "description": "Site HoloClub (Node 22, zero dependance), bot vitrine (discord.js) et bot casino Lecaz (Python). Node et cloudflared sont telecharges au premier lancement par holoclub/scripts/heberger-ptero.sh.",
+    "features": null,
+    "docker_images": {
+        "Python 3.14": "ghcr.io/parkervcp/yolks:python_3.14"
+    },
+    "file_denylist": [],
+    "startup": "bash holoclub/scripts/heberger-ptero.sh",
+    "config": {
+        "files": "{}",
+        "startup": "{\r\n    \"done\": \"Lancement terminé\"\r\n}",
+        "logs": "{}",
+        "stop": "^C"
+    },
+    "scripts": {
+        "installation": {
+            "script": "#!/bin/bash\n# Rien a installer ici : les fichiers sont envoyes par le gestionnaire de fichiers,\n# Node, cloudflared et les modules sont installes au premier lancement.\nmkdir -p /mnt/server\necho \"Serveur HoloClub pret : envoie les dossiers holoclub/ et lecaz/ puis demarre.\"",
+            "container": "ghcr.io/parkervcp/installers:debian",
+            "entrypoint": "bash"
+        }
+    },
+    "variables": []
+}
