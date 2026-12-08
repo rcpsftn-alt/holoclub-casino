@@ -11,7 +11,7 @@ Réponds en français.
   - `economy.js` : classes de rareté (C, U, R, RH, H1, UR, IR, SH, SIR, HR, PIKA), structure des boosters par époque (ERAS) et spéciaux (SPECIAL), tirage + calcul exact des chances, dailies, conversion, revente.
   - `scripts/build-cards.js` : toutes les extensions TCGdex à boosters (≈127), rareté via /rarities, image anglaise si la française manque.
   - `progression.js` : série de connexion, missions (jour/semaine), succès, pity (hyper rare garantie), booster doré, booster du jour (un seul Pokémon). Progression recalculée depuis `opens`, `trades`, `wishlist` ; récompenses notées dans `claims`.
-  - God pack (1/2000, table `god_packs`), chasse de la semaine (table `hunts`, prime une seule fois), indice de chance (calculé depuis `opens`). Annonces par le bot dans `DISCORD_ANNOUNCE_CHANNEL` (aucune mention, pas de @everyone).
+  - God pack (1/5000, table `god_packs`), chasse de la semaine (table `hunts`, prime une seule fois), indice de chance (calculé depuis `opens`). Annonces par le bot dans `DISCORD_ANNOUNCE_CHANNEL` (aucune mention, pas de @everyone).
   - Social : profils publics, vitrine (`showcase`), wishlist, échanges (`trades`, tout revérifié à l'acceptation).
   - Enchères (`auctions`, `bids`) : carte retirée du classeur pendant la vente, offre débitée tout de suite (la précédente rendue), 5 % de frais, réglages `AUCTION` dans progression.js.
   - Paliers d'extension 50/75/100 % (`SET_MILESTONES`, notés dans `claims` : `set:<id>:<pct>`), classements (hits de la semaine, valeur du classeur, extensions complètes, trophées) et podium annoncé le lundi (table `announces`).
