@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { loadPrices, fetchPrices, savePrices } from './prices.js';
 import {
   START_COINS, DAILY_COINS, START_POKE, DAILY_POKE, DAILY_COOLDOWN_MS, CONVERT_RATE, CONVERT_MIN, CONVERT_DAY_MAX,
   FREE_PACK_EVERY_MS, FREE_PACK_MAX, FREE_PACK_START,
@@ -1324,7 +1325,7 @@ function cardOut(c, extra = {}) {
   return {
     id: c.id, name: c.name, image: c.image, number: c.number, tier: c.tier, rarity: c.rarity, setId: c.setId,
     cls: c.cls, classLabel: classLabel(c.cls, set?.serie), odds: c.odds,
-    classOdds: set?.rates.find(r => r.cls === c.cls)?.chance || 0, setName: set?.name, lang: c.lang, ...extra,
+    classOdds: set?.rates.find(r => r.cls === c.cls)?.chance || 0, setName: set?.name, lang: c.lang, price: PRICES[c.id] || 0, ...extra,
   };
 }
 
@@ -1363,11 +1364,30 @@ const oauthStates = new Map(); // state -> expiration
 const MINI = {
   dayMax: 300,                 // Poképièces gagnées au plus par jour avec les mini-jeux
   quiz: 8,                     // par bonne réponse à « Quelle est cette carte ? »
-  duel: 4,                     // par bonne réponse à « La plus rare »
+  duel: 4,                     // par bonne réponse à « La plus chère »
   duelStreakBonus: { 5: 10, 10: 25, 20: 60 }, // bonus de série
   memoryPairs: 8,
   memoryReward: moves => Math.max(10, 70 - 4 * Math.max(0, moves - 8)), // 8 coups = parfait
 };
+// Prix Cardmarket des cartes (data/prix.json), rafraîchis en arrière-plan une fois par semaine
+const PRICES_FILE = path.join(ROOT, 'data', 'prix.json');
+let PRICES = loadPrices(PRICES_FILE)?.prices || {};
+let pricesBusy = false;
+async function refreshPrices() {
+  const age = Date.now() - Date.parse(loadPrices(PRICES_FILE)?.updatedAt || 0);
+  if (pricesBusy || age < 7 * 86_400_000) return;
+  pricesBusy = true;
+  try {
+    const cards = [...CARD.values()].map(c => ({ id: c.id, lang: c.lang, serie: SET.get(c.setId)?.serie }));
+    const prices = await fetchPrices(cards, { limit: 4 });
+    if (Object.keys(prices).length > 1000) { savePrices(PRICES_FILE, prices); PRICES = prices; console.log(`Prix Cardmarket mis à jour : ${Object.keys(prices).length} cartes`); }
+  } catch (e) { console.warn('Prix Cardmarket :', e.message); }
+  pricesBusy = false;
+}
+setTimeout(refreshPrices, 60_000).unref();
+setInterval(refreshPrices, 6 * 3600_000).unref();
+const euro = n => n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+
 const miniGames = new Map(); // `${userId}:${jeu}` -> partie en cours
 const miniPool = () => [...CARD.values()].filter(c => c.image && !c.noImage);
 const pick = arr => arr[crypto.randomInt(arr.length)];
@@ -1402,11 +1422,13 @@ function quizNew(userId) {
 }
 
 function duelNew(userId, streak = 0) {
-  const pool = miniPool().filter(c => c.odds > 0);
+  // Cartes d'au moins 0,50 € (sinon que des cartes à quelques centimes), avec assez d'écart de prix
+  const pool = miniPool().filter(c => PRICES[c.id] >= 0.5);
+  if (pool.length < 50) throw new HttpError(503, 'Les prix des cartes ne sont pas encore chargés, reviens dans quelques minutes');
   let a, b;
-  for (let t = 0; t < 50; t++) { // assez d'écart pour que la réponse soit nette
+  for (let t = 0; t < 50; t++) {
     a = pick(pool); b = pick(pool);
-    if (a.name !== b.name && Math.max(a.odds, b.odds) / Math.min(a.odds, b.odds) >= 1.6) break;
+    if (a.name !== b.name && Math.max(PRICES[a.id], PRICES[b.id]) / Math.min(PRICES[a.id], PRICES[b.id]) >= 1.5) break;
   }
   miniGames.set(`${userId}:duel`, { a: a.id, b: b.id, streak });
   return { streak, cards: [miniCard(a), miniCard(b)].map(({ image, name, setName }) => ({ image, name, setName })) };
@@ -1445,12 +1467,11 @@ const routes = {
     if (body.pick === undefined) return send(res, 200, { ...duelNew(u.id), ...miniStatus(u.id) });
     if (!g || ![0, 1].includes(body.pick)) throw new HttpError(400, 'Pas de duel en cours');
     miniGames.delete(key);
-    const a = CARD.get(g.a), b = CARD.get(g.b), rarer = a.odds < b.odds ? 0 : 1, ok = body.pick === rarer;
+    const a = CARD.get(g.a), b = CARD.get(g.b), rarer = (PRICES[a.id] || 0) > (PRICES[b.id] || 0) ? 0 : 1, ok = body.pick === rarer;
     const streak = ok ? g.streak + 1 : 0;
     const r = ok ? miniReward(u.id, MINI.duel + (MINI.duelStreakBonus[streak] || 0), 'duel') : { gained: 0, ...miniStatus(u.id) };
     if (ok) notify(u.id);
-    const oneIn = c => Math.max(1, Math.round(1 / c.odds));
-    send(res, 200, { ok, rarer, streak, lost: ok ? 0 : g.streak, cards: [a, b].map(c => ({ ...miniCard(c), oneIn: oneIn(c) })), ...r, max: MINI.dayMax,
+    send(res, 200, { ok, rarer, streak, lost: ok ? 0 : g.streak, cards: [a, b].map(c => ({ ...miniCard(c), price: euro(PRICES[c.id] || 0) })), ...r, max: MINI.dayMax,
       next: ok ? duelNew(u.id, streak) : null });
   },
   'POST /api/jeux/memory': async (req, res) => {
@@ -1798,9 +1819,9 @@ const routes = {
         all: true,
         classes: { label: CLASS_LABEL },
         sets: catalog.sets.map(s => ({ id: s.id, name: s.name, rates: Object.fromEntries(s.rates.map(r => [r.cls, r.chance])) })),
-        fields: ['id', 'name', 'image', 'number', 'tier', 'rarity', 'set', 'cls', 'odds', 'qty', 'lang', 'locked', 'sell'],
+        fields: ['id', 'name', 'image', 'number', 'tier', 'rarity', 'set', 'cls', 'odds', 'qty', 'lang', 'locked', 'sell', 'price'],
         cards: catalog.sets.flatMap((s, si) => s.cards.map(c =>
-          [c.id, c.name, c.image, c.number, c.tier, c.rarity, si, c.cls, +c.odds.toPrecision(4), qty.get(c.id) || 0, c.lang || 0, locked.has(c.id) ? 1 : 0, c.sell])),
+          [c.id, c.name, c.image, c.number, c.tier, c.rarity, si, c.cls, +c.odds.toPrecision(4), qty.get(c.id) || 0, c.lang || 0, locked.has(c.id) ? 1 : 0, c.sell, PRICES[c.id] || 0])),
       });
     }
     const set = SET.get(url.searchParams.get('set'));

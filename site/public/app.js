@@ -19,6 +19,9 @@ const CUR = {
   coins: { label: 'CasinoCoins', icon: 'C', cls: 'cc' },
   pokepieces: { label: 'Poképièces', icon: 'P', cls: 'pp' },
 };
+// Prix Cardmarket (tendance, en euros)
+const euro = n => n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+const packWorth = cards => { const t = cards.reduce((s, c) => s + (c.price || 0), 0); return t ? ` · valeur <b class="worth">${euro(t)}</b>` : ''; };
 const coinIcon = (key, small = false) => `<span class="coin ${CUR[key].cls}${small ? ' sm' : ''}">${CUR[key].icon}</span>`;
 
 // ---------- API ----------
@@ -98,12 +101,12 @@ function listen() {
 }
 
 // ---------- Cartes ----------
-function cardHTML(c, { missing = false, qty = 0, isNew = false, low = false, dim = false, locked = false } = {}) {
+function cardHTML(c, { missing = false, qty = 0, isNew = false, low = false, dim = false, locked = false, price = false } = {}) {
   if (missing && !c.image) return `<div class="card missing"><span class="num">${esc(c.number)}</span></div>`;
   const inner = c.image && !c.noImage
     ? `<img src="${esc(c.image)}/${low ? 'low' : 'high'}.webp" alt="${esc(c.name)}" loading="lazy" decoding="async" draggable="false" data-name="${esc(c.name)}" data-num="${esc(c.number)}" data-rarity="${esc(c.rarity)}">`
     : placeholder(c);
-  return `<div class="card tier-${c.tier}${dim || missing ? ' dim' : ''}">${inner}${qty > 1 ? `<span class="qty">×${qty}</span>` : ''}${isNew ? '<span class="new-badge">NEW</span>' : ''}${locked ? '<span class="lock-badge" title="Verrouillée">🔒</span>' : ''}</div>`;
+  return `<div class="card tier-${c.tier}${dim || missing ? ' dim' : ''}">${inner}${qty > 1 ? `<span class="qty">×${qty}</span>` : ''}${isNew ? '<span class="new-badge">NEW</span>' : ''}${locked ? '<span class="lock-badge" title="Verrouillée">🔒</span>' : ''}${price && c.price ? `<span class="price-tag">${euro(c.price)}</span>` : ''}</div>`;
 }
 function placeholder(c) {
   return `<div class="ph"><b>${esc(c.name)}</b><div class="ph-ball"></div><small><span>${esc(c.rarity)}</span><span>#${esc(c.number)}</span></small></div>`;
@@ -705,7 +708,7 @@ function expandAll(d) {
     return {
       id: r[f.id], name: r[f.name], image: r[f.image], number: r[f.number], tier: r[f.tier], rarity: r[f.rarity], cls,
       odds: r[f.odds], qty: r[f.qty], lang: r[f.lang] || undefined, locked: !!r[f.locked], setId: set.id, setName: set.name,
-      classLabel: d.classes.label[cls], classOdds: set.rates[cls] || 0, sell: r[f.sell],
+      classLabel: d.classes.label[cls], classOdds: set.rates[cls] || 0, sell: r[f.sell], price: r[f.price] || 0,
     };
   });
 }
@@ -723,6 +726,7 @@ function drawBinder() {
   const sellable = cards.filter(c => !c.locked);
   const gain = sellable.reduce((s, c) => s + Math.max(0, c.qty - 1) * c.sell, 0);
   const nLocked = cards.filter(c => c.locked && c.qty > 0).length;
+  const worth = cards.reduce((s, c) => s + c.qty * (c.price || 0), 0); // valeur Cardmarket de ce que je possède
   const q = norm(state.binderSearch).trim();
   const sort = state.binderSort || 'num', cls = state.binderCls || '';
   const classes = CLASS_RANK.filter(k => cards.some(c => c.cls === k));
@@ -730,16 +734,17 @@ function drawBinder() {
     && (!cls || c.cls === cls) && (!q || norm(c.name).includes(q)));
   if (sort === 'rare') shown.sort((a, b) => (rankOf(a) - rankOf(b)) || (a.odds - b.odds));
   else if (sort === 'az') shown.sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  else if (sort === 'price') shown.sort((a, b) => (b.price || 0) - (a.price || 0));
   const grouped = state.binderAll && sort === 'num'; // titres d'extension seulement dans l'ordre des numéros
   $('#binder').innerHTML = `
     <div class="binder-head">
-      <div class="binder-stats"><b>${fmt(owned)}</b> / ${fmt(cards.length)} cartes · ${fmt(doubles)} double${doubles > 1 ? 's' : ''}</div>
+      <div class="binder-stats"><b>${fmt(owned)}</b> / ${fmt(cards.length)} cartes · ${fmt(doubles)} double${doubles > 1 ? 's' : ''}${worth ? ` · valeur <b class="worth">${euro(worth)}</b>` : ''}</div>
       ${state.collUser ? '' : `<button class="btn" data-action="sell" ${gain ? '' : 'disabled'} title="Choisis les raretés à recycler ; les cartes verrouillées 🔒 ne bougent pas">♻️ Recycler les doublons</button>`}
     </div>
     <div class="filters chips">${[['all', 'Toutes'], ['owned', 'Possédées'], ['missing', 'Manquantes'], ['doubles', 'Doubles'], ...(nLocked ? [['locked', `🔒 Verrouillées ${nLocked}`]] : [])]
       .map(([k, l]) => `<button class="chip ${state.filter === k ? 'active' : ''}" data-action="filter" data-filter="${k}">${l}</button>`).join('')}</div>
     <div class="binder-tools">
-      <div class="seg"><span>Trier</span>${[['num', 'Numéro'], ['rare', 'Rareté'], ['az', 'A → Z']]
+      <div class="seg"><span>Trier</span>${[['num', 'Numéro'], ['rare', 'Rareté'], ['price', 'Prix'], ['az', 'A → Z']]
         .map(([k, l]) => `<button class="${sort === k ? 'on' : ''}" data-action="binder-sort" data-k="${k}">${l}</button>`).join('')}</div>
       <label class="cls-pick">Rareté <select id="binder-cls">
         <option value="">Toutes</option>${classes.map(k => `<option value="${k}" ${cls === k ? 'selected' : ''}>${esc(CLS_NAME[k] || k)}</option>`).join('')}
@@ -757,7 +762,7 @@ function drawBinder() {
     for (const end = Math.min(i + CHUNK, shown.length); i < end; i++) {
       const c = shown[i];
       if (grouped && c.setId !== lastSet) { lastSet = c.setId; html.push(`<h3 class="grid-set">${esc(c.setName)}</h3>`); }
-      html.push(`<button data-action="zoom" data-id="${esc(c.id)}">${cardHTML(c, { qty: c.qty, low: true, dim: c.qty === 0, locked: c.locked && c.qty > 0 })}</button>`);
+      html.push(`<button data-action="zoom" data-id="${esc(c.id)}">${cardHTML(c, { qty: c.qty, low: true, dim: c.qty === 0, locked: c.locked && c.qty > 0, price: true })}</button>`);
     }
     grid.insertAdjacentHTML('beforeend', html.join(''));
   };
@@ -941,7 +946,7 @@ function recycleDialog() {
 // ---------- Mini-jeux (gratuits, petites récompenses plafonnées par jour) ----------
 const GAMES = [
   ['quiz', '🔎', 'Quelle est cette carte ?', 'Un bout d’illustration, quatre noms : trouve le bon.'],
-  ['duel', '⚖️', 'La plus rare', 'Deux cartes : laquelle sort le moins souvent des boosters ?'],
+  ['duel', '💶', 'La plus chère', 'Deux cartes : laquelle vaut le plus sur le marché (Cardmarket) ?'],
   ['memory', '🧠', 'Memory', 'Retrouve les 8 paires en le moins de coups possible.'],
 ];
 async function viewGames() {
@@ -995,11 +1000,11 @@ async function gameDuel(next) {
   if (!g) try { g = await api('/api/jeux/duel', {}); } catch (err) { return toast(err.message, true); }
   if (state.game !== 'duel' || !stage()) return;
   stage().innerHTML = `<div class="duel">
-      <p class="duel-q">Laquelle est la plus rare ? ${g.streak ? `<span class="duel-streak">🔥 Série de ${g.streak}</span>` : ''}</p>
+      <p class="duel-q">Laquelle vaut le plus cher ? ${g.streak ? `<span class="duel-streak">🔥 Série de ${g.streak}</span>` : ''}</p>
       <div class="duel-cards">${g.cards.map((c, i) => `<button class="duel-card" data-d="${i}">
         <div class="card"><img src="${esc(c.image)}/high.webp" alt="${esc(c.name)}" draggable="false"></div>
         <b>${esc(c.name)}</b><small>${esc(c.setName || '')}</small><span class="duel-odds"></span></button>`).join('<span class="duel-vs">VS</span>')}</div>
-      <p class="mg-msg" id="mg-msg">+${state.mini.rewards.duel} ${coinIcon('pokepieces', true)} par bonne réponse, bonus à 5, 10 et 20 d’affilée</p></div>`;
+      <p class="mg-msg" id="mg-msg">+${state.mini.rewards.duel} ${coinIcon('pokepieces', true)} par bonne réponse, bonus à 5, 10 et 20 d’affilée · prix Cardmarket (tendance)</p></div>`;
   stage().querySelector('.duel-cards').onclick = async e => {
     const b = e.target.closest('[data-d]');
     if (!b || b.parentNode.dataset.done) return;
@@ -1009,7 +1014,7 @@ async function gameDuel(next) {
       stage().querySelectorAll('[data-d]').forEach((x, i) => {
         x.disabled = true;
         x.classList.add(i === r.rarer ? 'rarer' : 'commoner');
-        x.querySelector('.duel-odds').innerHTML = `<span class="cls cls-${esc(r.cards[i].cls)}">${esc(r.cards[i].classLabel)}</span> 1 booster sur ${fmt(r.cards[i].oneIn)}`;
+        x.querySelector('.duel-odds').innerHTML = `<b class="duel-price">${esc(r.cards[i].price)}</b><span class="cls cls-${esc(r.cards[i].cls)}">${esc(r.cards[i].classLabel)}</span>`;
       });
       $('#mg-msg').innerHTML = r.ok
         ? `✅ Bien vu ! ${gainTxt(r)} <button class="btn btn-holo" id="duel-next">Continuer →</button>`
@@ -1592,7 +1597,7 @@ function flip() {
     opening.revealed = true;
     el.classList.remove('enter');
     el.classList.add('revealed');
-    $('.opening-hint', ov).innerHTML = `${esc(c.name)} · <span class="tier-tag tier-${c.tier}">${TIER[c.tier]}</span>${c.isNew ? ' · <b>Nouvelle !</b>' : ''}${c.bonus ? ' · <b>✨ Holo bonus !</b>' : ''}${c.hunt ? huntWinText() : ''}`;
+    $('.opening-hint', ov).innerHTML = `${esc(c.name)} · <span class="tier-tag tier-${c.tier}">${TIER[c.tier]}</span>${c.price ? ` · <b class="worth">${euro(c.price)}</b>` : ''}${c.isNew ? ' · <b>Nouvelle !</b>' : ''}${c.bonus ? ' · <b>✨ Holo bonus !</b>' : ''}${c.hunt ? huntWinText() : ''}`;
     if (c.tier === 'H') ov.classList.add('rare');
     if (c.tier === 'X') { ov.classList.add('rare', 'ultra'); setTimeout(confetti, 350); }
     return;
@@ -1609,12 +1614,12 @@ function showRecap() {
   ov.querySelector('.recap')?.remove();
   const recap = document.createElement('div');
   recap.className = 'recap';
-  recap.innerHTML = opening.cards.map(c => `<div data-action="zoom-card" data-id="${esc(c.id)}">${cardHTML(c, { isNew: c.isNew })}</div>`).join('');
+  recap.innerHTML = opening.cards.map(c => `<div data-action="zoom-card" data-id="${esc(c.id)}">${cardHTML(c, { isNew: c.isNew, price: true })}</div>`).join('');
   $('.opening-stage', ov).after(recap);
   const news = opening.cards.filter(c => c.isNew).length;
   $('.opening-hint', ov).innerHTML = (opening.god[0] ? '<div class="god-banner">🌟 GOD PACK 🌟</div>' : '')
     + esc(news ? `${news} nouvelle${news > 1 ? 's' : ''} carte${news > 1 ? 's' : ''} dans ton classeur` : 'Que des doubles cette fois')
-    + (opening.hunted ? huntWinText() : '');
+    + (opening.hunted ? huntWinText() : '') + packWorth(opening.cards);
   renderAgain();
 }
 
@@ -1648,15 +1653,15 @@ function showMulti() {
     ${opening.hunted ? `<p class="hunt-won">${huntWinText()}</p>` : ''}
     <div class="multi-head">
       <b>${opening.packs.length} boosters · ${all.length} cartes</b>
-      <span>${news} nouvelle${news > 1 ? 's' : ''} carte${news > 1 ? 's' : ''} dans ton classeur${opening.freeUsed ? ` · 🎁 ${opening.freeUsed} gratuit${opening.freeUsed > 1 ? 's' : ''}` : ''}</span>
+      <span>${news} nouvelle${news > 1 ? 's' : ''} carte${news > 1 ? 's' : ''} dans ton classeur${opening.freeUsed ? ` · 🎁 ${opening.freeUsed} gratuit${opening.freeUsed > 1 ? 's' : ''}` : ''}${packWorth(all)}</span>
       <div class="multi-counts">${counts.map(([k, n]) => `<span class="cls cls-${k}">${n} ${esc(all.find(c => c.cls === k).classLabel || k)}</span>`).join('')}</div>
     </div>
     <h3 class="multi-title">✨ Meilleures cartes</h3>
     <div class="multi-best">${[...best.values()].map(({ c, n }) => `
-      <div data-action="zoom-card" data-id="${esc(c.id)}">${cardHTML(c, { isNew: c.isNew, qty: n })}</div>`).join('') || '<p class="empty">Pas de holo cette fois…</p>'}</div>
+      <div data-action="zoom-card" data-id="${esc(c.id)}">${cardHTML(c, { isNew: c.isNew, qty: n, price: true })}</div>`).join('') || '<p class="empty">Pas de holo cette fois…</p>'}</div>
     <details class="multi-all"><summary>Voir les ${all.length} cartes, booster par booster</summary>
       ${opening.packs.map((p, i) => `<div class="multi-pack${opening.god[i] ? ' god' : ''}"><small>Booster ${i + 1}${opening.god[i] ? ' · 🌟 GOD PACK' : ''}</small><div class="multi-row">${p.map(c =>
-        `<div data-action="zoom-card" data-id="${esc(c.id)}">${cardHTML(c, { isNew: c.isNew })}</div>`).join('')}</div></div>`).join('')}
+        `<div data-action="zoom-card" data-id="${esc(c.id)}">${cardHTML(c, { isNew: c.isNew, price: true })}</div>`).join('')}</div></div>`).join('')}
     </details>`;
   $('.opening-stage', ov).after(recap);
   $('.opening-hint', ov).textContent = '';
@@ -1718,6 +1723,7 @@ function showZoom(c) {
       <dt>Cette carte précise</dt><dd>${fmtOdds(c.odds)}</dd>
       <dt>Une ${esc((c.classLabel || '').toLowerCase())}</dt><dd>${fmtOdds(c.classOdds)}</dd>
       ${c.sell ? `<dt>Revente d'un double</dt><dd>${fmt(c.sell)} Poképièces</dd>` : ''}
+      ${c.price ? `<dt>Prix du marché</dt><dd>${euro(c.price)}</dd>` : ''}
     </dl>
     <small>${esc(c.setName || '')} · n°${esc(c.number)}${c.lang === 'en' ? ' · image anglaise' : ''}</small>`;
   zoom.innerHTML = `<div class="zoom-inner">
@@ -1727,6 +1733,7 @@ function showZoom(c) {
     </div>
     <div class="zoom-info"><h3>${esc(c.name)}</h3><span class="tier-tag tier-${c.tier}">${esc(c.rarity || TIER[c.tier])}</span>
     <p>${c.setName ? `${esc(c.setName)} · ` : ''}n°${esc(c.number)}${c.qty ? ` · ${c.qty} exemplaire${c.qty > 1 ? 's' : ''}` : c.qty === 0 ? ' · pas encore obtenue' : ''}</p>
+    ${c.price ? `<p class="zoom-price">💶 <b>${euro(c.price)}</b> <small>prix Cardmarket (tendance)</small></p>` : ''}
     <p class="small">Touche la carte pour voir ses chances au dos</p>
     <div class="zoom-actions">
       <button class="btn" data-action="wish-toggle" data-id="${esc(c.id)}">${state.myWish?.has(c.id) ? '💔 Retirer de ma wishlist' : '❤️ Ajouter à ma wishlist'}</button>
