@@ -138,6 +138,7 @@ const ICONS = {
   admin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/></svg>',
   mission: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>',
   trade: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h13l-4-4M17 17H4l4 4"/></svg>',
+  games: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="12" rx="5"/><path d="M7 11v4M5 13h4"/><circle cx="16" cy="12" r=".6" fill="currentColor"/><circle cx="18" cy="14.5" r=".6" fill="currentColor"/></svg>',
   board: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4zM17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/></svg>',
 };
 const LOGO = '<svg class="logo-mark" viewBox="0 0 64 64"><use href="#mark"/></svg>';
@@ -177,7 +178,7 @@ function render() {
       </div>
     </header>
     <nav class="tabbar">
-      ${[['boutique', 'Boutique', 'shop'], ['classeur', 'Classeur', 'binder'], ['echanges', 'Échanges', 'trade'], ['missions', 'Missions', 'mission'], ['classement', 'Classement', 'board'],
+      ${[['boutique', 'Boutique', 'shop'], ['classeur', 'Classeur', 'binder'], ['echanges', 'Échanges', 'trade'], ['missions', 'Missions', 'mission'], ['jeux', 'Jeux', 'games'], ['classement', 'Classement', 'board'],
         ...(state.me.isAdmin ? [['admin', 'Admin', 'admin']] : [])]
         .map(([k, l, i]) => `<a href="#/${k}" class="tab ${(r.split('/')[0] === 'encheres' ? 'echanges' : r.split('/')[0]) === k ? 'active' : ''}" style="text-decoration:none">${ICONS[i]}${l}${k === 'echanges' ? `<span class="tab-badge" id="trade-badge" ${state.me.tradesPending ? '' : 'hidden'}>${state.me.tradesPending || ''}</span>` : ''}${k === 'missions' ? `<span class="tab-badge" id="mission-badge" ${state.claimable ? '' : 'hidden'}>${state.claimable || ''}</span>` : ''}</a>`).join('')}
     </nav>
@@ -187,7 +188,7 @@ function render() {
   const [page, arg] = r.split('/');
   if (page === 'profil') return viewProfile(Number(arg) || state.me.id);
   if (page === 'echange' && arg) return viewTradeBuilder(Number(arg));
-  ({ boutique: viewShop, classeur: viewBinder, echanges: viewTrades, encheres: viewAuctions, missions: viewMissions, classement: viewBoard, ...(state.me.isAdmin ? { admin: viewAdmin } : {}) }[page] || viewShop)();
+  ({ boutique: viewShop, classeur: viewBinder, echanges: viewTrades, encheres: viewAuctions, missions: viewMissions, jeux: viewGames, classement: viewBoard, ...(state.me.isAdmin ? { admin: viewAdmin } : {}) }[page] || viewShop)();
 }
 
 function renderLogin() {
@@ -733,7 +734,7 @@ function drawBinder() {
   $('#binder').innerHTML = `
     <div class="binder-head">
       <div class="binder-stats"><b>${fmt(owned)}</b> / ${fmt(cards.length)} cartes · ${fmt(doubles)} double${doubles > 1 ? 's' : ''}</div>
-      ${state.collUser ? '' : `<button class="btn" data-action="sell" ${gain ? '' : 'disabled'} title="Les cartes verrouillées 🔒 ne sont pas revendues">Revendre les doubles ${coinIcon('pokepieces', true)}+${fmt(gain)}</button>`}
+      ${state.collUser ? '' : `<button class="btn" data-action="sell" ${gain ? '' : 'disabled'} title="Choisis les raretés à recycler ; les cartes verrouillées 🔒 ne bougent pas">♻️ Recycler les doublons</button>`}
     </div>
     <div class="filters chips">${[['all', 'Toutes'], ['owned', 'Possédées'], ['missing', 'Manquantes'], ['doubles', 'Doubles'], ...(nLocked ? [['locked', `🔒 Verrouillées ${nLocked}`]] : [])]
       .map(([k, l]) => `<button class="chip ${state.filter === k ? 'active' : ''}" data-action="filter" data-filter="${k}">${l}</button>`).join('')}</div>
@@ -870,6 +871,187 @@ function drawAdminUsers() {
       </details>
       ${u.bio ? `<p class="au-bio small">Bio : « ${esc(u.bio)} » <button type="button" class="chip" data-action="admin-clear-bio" data-user="${u.id}">Effacer la bio</button></p>` : ''}
     </article>`).join('') || '<p class="empty">Aucun joueur.</p>';
+}
+
+// ---------- Recyclage des doublons : une tuile par rareté, à recycler ou à garder ----------
+// Par défaut on garde les gros hits (Ultra rare et au-dessus) ; le choix est retenu sur l'appareil.
+const RECYCLE_KEEP_DEFAULT = ['UR', 'IR', 'SH', 'SIR', 'HR', 'RGB'];
+function recycleDialog() {
+  const by = new Map();
+  for (const c of state.binderCards || []) {
+    const n = c.locked ? 0 : Math.max(0, c.qty - 1);
+    if (!n) continue;
+    const g = by.get(c.cls) || { n: 0, gain: 0 };
+    g.n += n; g.gain += n * c.sell; by.set(c.cls, g);
+  }
+  const classes = [...CLASS_RANK].reverse().filter(k => by.has(k));
+  if (!classes.length) return toast('Aucun doublon à recycler');
+  let keep;
+  try { keep = new Set(JSON.parse(localStorage.getItem('recycleKeep')) || RECYCLE_KEEP_DEFAULT); } catch { keep = new Set(RECYCLE_KEEP_DEFAULT); }
+  document.getElementById('recycle')?.remove();
+  const d = document.createElement('div');
+  d.id = 'recycle'; d.className = 'gift-overlay';
+  const draw = () => {
+    const on = classes.filter(k => !keep.has(k));
+    const n = on.reduce((s, k) => s + by.get(k).n, 0), gain = on.reduce((s, k) => s + by.get(k).gain, 0);
+    d.innerHTML = `<div class="recycle-card" role="dialog" aria-modal="true" aria-labelledby="rc-title">
+      <div class="rc-head"><h2 id="rc-title">♻️ Recycler les doublons</h2><button class="rc-x" data-rc="close" aria-label="Fermer">✕</button></div>
+      <p class="small rc-hint">Touche une rareté pour la garder ou la recycler. Tu gardes toujours 1 exemplaire, et les cartes 🔒 ne bougent pas.</p>
+      <div class="rc-tiles">${classes.map(k => { const g = by.get(k), kept = keep.has(k); return `
+        <button class="rc-tile t-${k} ${kept ? 'kept' : ''}" data-rc="toggle" data-k="${k}" aria-pressed="${!kept}">
+          <b>${kept ? '🔒' : '♻️'} ${esc(CLS_NAME[k] || k)}</b>
+          <span class="rc-num">×${fmt(g.n)} · +${fmt(g.gain)} ${coinIcon('pokepieces', true)}</span>
+          <span class="rc-state">${kept ? 'Gardées' : 'Recyclées'}</span></button>`; }).join('')}</div>
+      <div class="rc-actions">
+        <button class="btn" data-rc="close">Annuler</button>
+        <button class="btn btn-recycle" data-rc="go" ${n ? '' : 'disabled'}>Recycler ${fmt(n)} doublon${n > 1 ? 's' : ''} · +${fmt(gain)} ${coinIcon('pokepieces', true)}</button>
+      </div></div>`;
+    d._on = on;
+  };
+  const close = () => { d.remove(); document.removeEventListener('keydown', key, true); };
+  const key = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  d.addEventListener('click', async e => {
+    if (e.target === d) return close();
+    const b = e.target.closest('[data-rc]');
+    if (!b) return;
+    e.stopPropagation();
+    if (b.dataset.rc === 'close') return close();
+    if (b.dataset.rc === 'toggle') {
+      const k = b.dataset.k;
+      keep.has(k) ? keep.delete(k) : keep.add(k);
+      localStorage.setItem('recycleKeep', JSON.stringify([...keep]));
+      return draw();
+    }
+    if (b.dataset.rc === 'go') {
+      b.disabled = true;
+      try {
+        const r = await api('/api/sell-doubles', { classes: d._on, ...(state.binderSet === 'all' ? {} : { setId: state.binderSet }) });
+        setBalance('pokepieces', r.pokepieces);
+        toast(`♻️ ${fmt(r.sold)} doublon${r.sold > 1 ? 's' : ''} recyclé${r.sold > 1 ? 's' : ''} : +${fmt(r.gained)} Poképièces`);
+        close();
+        viewBinder();
+      } catch (err) { b.disabled = false; toast(err.message, true); }
+    }
+  });
+  draw();
+  document.addEventListener('keydown', key, true);
+  document.body.append(d);
+}
+
+// ---------- Mini-jeux (gratuits, petites récompenses plafonnées par jour) ----------
+const GAMES = [
+  ['quiz', '🔎', 'Quelle est cette carte ?', 'Un bout d’illustration, quatre noms : trouve le bon.'],
+  ['duel', '⚖️', 'La plus rare', 'Deux cartes : laquelle sort le moins souvent des boosters ?'],
+  ['memory', '🧠', 'Memory', 'Retrouve les 8 paires en le moins de coups possible.'],
+];
+async function viewGames() {
+  const v = $('#view');
+  state.game ||= 'quiz';
+  v.innerHTML = `<h1>Mini-jeux</h1><div id="mg-cap"></div>
+    <div class="mg-pick">${GAMES.map(([k, e, t, d]) => `<button class="mg-tile ${state.game === k ? 'on' : ''}" data-action="game" data-k="${k}">
+      <span class="mg-emoji">${e}</span><b>${t}</b><small>${d}</small></button>`).join('')}</div>
+    <section class="mg-stage" id="mg-stage"><p class="small mg-load">Chargement…</p></section>`;
+  try { state.mini = await api('/api/jeux'); } catch (err) { return toast(err.message, true); }
+  drawCap();
+  ({ quiz: gameQuiz, duel: gameDuel, memory: gameMemory })[state.game]();
+}
+function drawCap(r) {
+  if (r) Object.assign(state.mini, { earned: r.earned, max: r.max ?? state.mini.max });
+  if (r?.pokepieces != null) setBalance('pokepieces', r.pokepieces);
+  const { earned, max } = state.mini, el = $('#mg-cap');
+  if (!el) return;
+  el.innerHTML = `<div class="mg-cap"><span>Gains du jour ${coinIcon('pokepieces', true)} <b>${fmt(earned)}</b> / ${fmt(max)}</span>
+    <div class="mg-bar"><i style="width:${Math.min(100, earned / max * 100)}%"></i></div>
+    ${earned >= max ? '<small>Plafond atteint : tu peux continuer pour le plaisir, les gains reviennent demain.</small>' : ''}</div>`;
+}
+const stage = () => $('#mg-stage');
+const gainTxt = r => r.gained ? `+${fmt(r.gained)} ${coinIcon('pokepieces', true)}` : (r.earned >= r.max ? 'plafond du jour atteint' : '');
+
+async function gameQuiz() {
+  let g;
+  try { g = await api('/api/jeux/quiz', {}); } catch (err) { return toast(err.message, true); }
+  if (state.game !== 'quiz' || !stage()) return;
+  stage().innerHTML = `<div class="quiz">
+      <div class="quiz-zoom"><img src="${esc(g.image)}/high.webp" alt="" draggable="false"></div>
+      <div class="quiz-choices">${g.choices.map(n => `<button class="btn" data-q="${esc(n)}">${esc(n)}</button>`).join('')}</div>
+      <p class="mg-msg" id="mg-msg">+${state.mini.rewards.quiz} ${coinIcon('pokepieces', true)} par bonne réponse</p></div>`;
+  stage().querySelector('.quiz-choices').onclick = async e => {
+    const b = e.target.closest('[data-q]');
+    if (!b || b.parentNode.dataset.done) return;
+    b.parentNode.dataset.done = 1;
+    try {
+      const r = await api('/api/jeux/quiz', { answer: b.dataset.q });
+      stage().querySelectorAll('[data-q]').forEach(x => { x.disabled = true; if (x.dataset.q === r.answer) x.classList.add('good'); else if (x === b) x.classList.add('bad'); });
+      stage().querySelector('.quiz-zoom').classList.add('reveal');
+      $('#mg-msg').innerHTML = `${r.ok ? '✅ Bravo !' : `❌ C’était <b>${esc(r.answer)}</b>`} <small>${esc(r.card.setName || '')} · ${esc(r.card.classLabel)}</small> ${r.ok ? gainTxt(r) : ''}
+        <button class="btn btn-holo" data-action="game" data-k="quiz">Suivante →</button>`;
+      drawCap(r);
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
+async function gameDuel(next) {
+  let g = next;
+  if (!g) try { g = await api('/api/jeux/duel', {}); } catch (err) { return toast(err.message, true); }
+  if (state.game !== 'duel' || !stage()) return;
+  stage().innerHTML = `<div class="duel">
+      <p class="duel-q">Laquelle est la plus rare ? ${g.streak ? `<span class="duel-streak">🔥 Série de ${g.streak}</span>` : ''}</p>
+      <div class="duel-cards">${g.cards.map((c, i) => `<button class="duel-card" data-d="${i}">
+        <div class="card"><img src="${esc(c.image)}/high.webp" alt="${esc(c.name)}" draggable="false"></div>
+        <b>${esc(c.name)}</b><small>${esc(c.setName || '')}</small><span class="duel-odds"></span></button>`).join('<span class="duel-vs">VS</span>')}</div>
+      <p class="mg-msg" id="mg-msg">+${state.mini.rewards.duel} ${coinIcon('pokepieces', true)} par bonne réponse, bonus à 5, 10 et 20 d’affilée</p></div>`;
+  stage().querySelector('.duel-cards').onclick = async e => {
+    const b = e.target.closest('[data-d]');
+    if (!b || b.parentNode.dataset.done) return;
+    b.parentNode.dataset.done = 1;
+    try {
+      const r = await api('/api/jeux/duel', { pick: Number(b.dataset.d) });
+      stage().querySelectorAll('[data-d]').forEach((x, i) => {
+        x.disabled = true;
+        x.classList.add(i === r.rarer ? 'rarer' : 'commoner');
+        x.querySelector('.duel-odds').innerHTML = `<span class="cls cls-${esc(r.cards[i].cls)}">${esc(r.cards[i].classLabel)}</span> 1 booster sur ${fmt(r.cards[i].oneIn)}`;
+      });
+      $('#mg-msg').innerHTML = r.ok
+        ? `✅ Bien vu ! ${gainTxt(r)} <button class="btn btn-holo" id="duel-next">Continuer →</button>`
+        : `❌ Raté${r.lost ? ` : série de ${r.lost} terminée` : ''}. <button class="btn btn-holo" data-action="game" data-k="duel">Rejouer</button>`;
+      if (r.ok) $('#duel-next').onclick = () => gameDuel(r.next);
+      drawCap(r);
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
+async function gameMemory() {
+  let g;
+  try { g = await api('/api/jeux/memory', {}); } catch (err) { return toast(err.message, true); }
+  if (state.game !== 'memory' || !stage()) return;
+  stage().innerHTML = `<div class="memory">
+      <p class="mg-msg"><span id="mem-moves">0 coup</span> · jusqu’à +${state.mini.rewards.memoryMax} ${coinIcon('pokepieces', true)} en 8 coups</p>
+      <div class="mem-grid">${Array.from({ length: g.size }, (_, i) => `<button class="mem" data-m="${i}"><span class="mem-back">${LOGO}</span></button>`).join('')}</div>
+      <p class="mg-msg" id="mg-msg"></p></div>`;
+  let busy = false, hide = null;
+  const cell = i => stage().querySelector(`[data-m="${i}"]`);
+  const show = (i, image) => { const c = cell(i); c.classList.add('up'); c.innerHTML = `<div class="card"><img src="${esc(image)}/low.webp" alt="" draggable="false"></div>`; };
+  const down = i => { const c = cell(i); c.classList.remove('up'); c.innerHTML = `<span class="mem-back">${LOGO}</span>`; };
+  stage().querySelector('.mem-grid').onclick = async e => {
+    const b = e.target.closest('[data-m]');
+    if (!b || busy || b.classList.contains('up')) return;
+    if (hide) { hide(); hide = null; }
+    busy = true;
+    try {
+      const r = await api('/api/jeux/memory', { flip: Number(b.dataset.m) });
+      show(r.i, r.image);
+      $('#mem-moves').textContent = `${r.moves} coup${r.moves > 1 ? 's' : ''}`;
+      if (r.j !== undefined) {
+        if (r.match) { cell(r.i).classList.add('found'); cell(r.j).classList.add('found'); }
+        else { const t = setTimeout(() => { down(r.i); down(r.j); hide = null; }, 900); hide = () => { clearTimeout(t); down(r.i); down(r.j); }; }
+      }
+      if (r.done) {
+        $('#mg-msg').innerHTML = `🎉 Terminé en ${r.moves} coups ! ${gainTxt(r)} <button class="btn btn-holo" data-action="game" data-k="memory">Rejouer</button>`;
+        drawCap(r);
+      }
+    } catch (err) { toast(err.message, true); }
+    busy = false;
+  };
 }
 
 // Fenêtre de confirmation du site (à la place de confirm() du navigateur). Renvoie une promesse : true si on valide.
@@ -1574,7 +1756,7 @@ zoom.addEventListener('pointermove', e => {
 zoom.addEventListener('click', e => { if (!e.target.closest('.flipcard, .rates-box, .zoom-info')) zoom.hidden = true; });
 
 // ---------- Clics ----------
-let sellArmed = false;
+
 const HUMAN_ONLY = new Set(['open', 'open10', 'open-gold', 'open-theme', 'tear', 'flip', 'reveal-all', 'skip-last', 'again', 'again-gold', 'sell']);
 document.addEventListener('click', async e => {
   const el = e.target.closest('[data-action]');
@@ -1776,21 +1958,12 @@ document.addEventListener('click', async e => {
   if (a === 'binder-set') { state.binderSet = el.dataset.set; return viewBinder(); }
   if (a === 'filter') { state.filter = el.dataset.filter; return drawBinder(); }
   if (a === 'binder-sort') { state.binderSort = el.dataset.k; return drawBinder(); }
-  if (a === 'sell') {
-    if (!sellArmed) {
-      const label = el.innerHTML;
-      sellArmed = true; el.textContent = 'Confirmer la revente ?';
-      setTimeout(() => { sellArmed = false; if (el.isConnected) el.innerHTML = label; }, 3000);
-      return;
-    }
-    sellArmed = false;
-    try {
-      const r = await api('/api/sell-doubles', state.binderSet === 'all' ? {} : { setId: state.binderSet });
-      setBalance('pokepieces', r.pokepieces);
-      toast(`${r.sold} double${r.sold > 1 ? 's' : ''} revendu${r.sold > 1 ? 's' : ''} : +${fmt(r.gained)} Poképièces`);
-      viewBinder();
-    } catch (err) { toast(err.message, true); }
-    return;
+  if (a === 'sell') return recycleDialog();
+  if (a === 'game') {
+    state.game = el.dataset.k;
+    document.querySelectorAll('.mg-tile').forEach(t => t.classList.toggle('on', t.dataset.k === state.game));
+    stage().innerHTML = '<p class="small mg-load">Chargement…</p>';
+    return ({ quiz: gameQuiz, duel: gameDuel, memory: gameMemory })[state.game]();
   }
   if (a === 'daily') {
     try {

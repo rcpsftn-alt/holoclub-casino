@@ -4,8 +4,27 @@
     {
       "name": "holoclub-site",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["site/server.js"],
+      "runtimeArgs": [
+        "site/server.js"
+      ],
       "port": 3000
+    },
+    {
+      "name": "holoclub-test",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "site/server.js"
+      ],
+      "port": 3001,
+      "env": {
+        "PORT": "3001",
+        "DEV_LOGIN": "1",
+        "LECAZ_URL": "",
+        "DISCORD_TOKEN": "",
+        "DISCORD_BOT_TOKEN": "",
+        "DISCORD_WEBHOOK_URL": "",
+        "DISCORD_ANNOUNCE_CHANNEL": ""
+      }
     }
   ]
 }

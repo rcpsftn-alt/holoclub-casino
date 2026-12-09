@@ -16,6 +16,8 @@ Réponds en français.
   - Enchères (`auctions`, `bids`) : carte retirée du classeur pendant la vente, offre débitée tout de suite (la précédente rendue), 5 % de frais, réglages `AUCTION` dans progression.js.
   - Paliers d'extension 50/75/100 % (`SET_MILESTONES`, notés dans `claims` : `set:<id>:<pct>`), classements (hits de la semaine, valeur du classeur, extensions complètes, trophées) et podium annoncé le lundi (table `announces`).
   - Événements lancés depuis l'Admin (`events`) : Week-end holo (1 booster sur 3 a une holo en plus) et Promo (-30 %, jamais moins). MP Discord du bot pour les échanges et enchères (coupables dans le profil).
+  - Recyclage des doublons (`POST /api/sell-doubles` avec `classes`) : fenêtre par rareté, gros hits gardés par défaut (choix retenu dans localStorage).
+  - Mini-jeux gratuits (onglet Jeux, `/api/jeux/*`) : « Quelle est cette carte ? », « La plus rare », Memory. Parties en mémoire côté serveur, gains plafonnés à `MINI.dayMax` Poképièces par jour (ledger `minijeu:*`).
   - `public/` : front en JS natif (app.js, style.css), mobile d'abord, PWA.
   - `scripts/demo-cards.js` fait un faux catalogue sans images.
 - `bot/` : discord.js v14. Ne stocke rien : appelle `/api/bot/*` du site avec `Authorization: Bearer BOT_SECRET`.

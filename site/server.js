@@ -210,6 +210,7 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS opens_user ON opens(user_id, id);
+  CREATE INDEX IF NOT EXISTS ledger_user ON ledger(user_id, created_at);
   CREATE TABLE IF NOT EXISTS showcase (
     user_id INTEGER NOT NULL REFERENCES users(id),
     slot INTEGER NOT NULL,
@@ -1354,7 +1355,125 @@ function amountOf(body) {
 
 const oauthStates = new Map(); // state -> expiration
 
+// ---------------------------------------------------------------------------
+// Mini-jeux (gratuits) : de petites récompenses en Poképièces, plafonnées par jour.
+// Tout se décide ici : le navigateur ne reçoit jamais la réponse avant d'avoir joué.
+// Parties en mémoire (perdues au redémarrage, sans conséquence).
+// ---------------------------------------------------------------------------
+const MINI = {
+  dayMax: 300,                 // Poképièces gagnées au plus par jour avec les mini-jeux
+  quiz: 8,                     // par bonne réponse à « Quelle est cette carte ? »
+  duel: 4,                     // par bonne réponse à « La plus rare »
+  duelStreakBonus: { 5: 10, 10: 25, 20: 60 }, // bonus de série
+  memoryPairs: 8,
+  memoryReward: moves => Math.max(10, 70 - 4 * Math.max(0, moves - 8)), // 8 coups = parfait
+};
+const miniGames = new Map(); // `${userId}:${jeu}` -> partie en cours
+const miniPool = () => [...CARD.values()].filter(c => c.image && !c.noImage);
+const pick = arr => arr[crypto.randomInt(arr.length)];
+const shuffle = arr => { for (let i = arr.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [arr[i], arr[j]] = [arr[j], arr[i]]; } return arr; };
+const qMiniToday = db.prepare(`SELECT COALESCE(SUM(delta), 0) AS s FROM ledger WHERE user_id = ? AND currency = 'pp' AND reason LIKE 'minijeu:%' AND created_at >= ?`);
+const miniEarned = userId => qMiniToday.get(userId, parisMidnight(dayKey())).s;
+// Crédite la récompense sans dépasser le plafond du jour ; renvoie ce qui a vraiment été gagné
+function miniReward(userId, amount, game) {
+  return tx(() => {
+    const n = Math.min(amount, Math.max(0, MINI.dayMax - miniEarned(userId)));
+    if (n > 0) changeCoins(userId, n, `minijeu:${game}`, 'pp');
+    return { gained: n, earned: miniEarned(userId), pokepieces: q.userById.get(userId).pokepieces };
+  });
+}
+const miniStatus = userId => ({ earned: miniEarned(userId), max: MINI.dayMax });
+const miniCard = c => ({ image: c.image, name: c.name, setName: SET.get(c.setId)?.name, cls: c.cls, classLabel: classLabel(c.cls, SET.get(c.setId)?.serie), tier: c.tier });
+
+function quizNew(userId) {
+  const pool = miniPool();
+  let c, choices;
+  for (let t = 0; t < 30; t++) {
+    c = pick(pool);
+    // Les autres propositions viennent de préférence de la même extension (même style de carte)
+    const names = [...new Set(SET.get(c.setId).cards.filter(o => o.name !== c.name).map(o => o.name))];
+    const others = names.length >= 3 ? names : [...new Set(pool.map(o => o.name).filter(n => n !== c.name))];
+    if (others.length < 3) continue;
+    choices = shuffle([c.name, ...shuffle(others).slice(0, 3)]);
+    break;
+  }
+  miniGames.set(`${userId}:quiz`, { cardId: c.id, choices });
+  return { image: c.image, choices };
+}
+
+function duelNew(userId, streak = 0) {
+  const pool = miniPool().filter(c => c.odds > 0);
+  let a, b;
+  for (let t = 0; t < 50; t++) { // assez d'écart pour que la réponse soit nette
+    a = pick(pool); b = pick(pool);
+    if (a.name !== b.name && Math.max(a.odds, b.odds) / Math.min(a.odds, b.odds) >= 1.6) break;
+  }
+  miniGames.set(`${userId}:duel`, { a: a.id, b: b.id, streak });
+  return { streak, cards: [miniCard(a), miniCard(b)].map(({ image, name, setName }) => ({ image, name, setName })) };
+}
+
+function memoryNew(userId) {
+  const pool = miniPool(), ids = [], names = new Set();
+  while (ids.length < MINI.memoryPairs) { const c = pick(pool); if (!names.has(c.name)) { names.add(c.name); ids.push(c.id); } }
+  miniGames.set(`${userId}:memory`, { board: shuffle([...ids, ...ids]), found: new Set(), open: null, moves: 0, done: false });
+  return { size: MINI.memoryPairs * 2, moves: 0 };
+}
+
 const routes = {
+
+  // ----- Mini-jeux -----
+  'GET /api/jeux': (req, res) => {
+    const u = requireUser(req);
+    send(res, 200, { ...miniStatus(u.id), rewards: { quiz: MINI.quiz, duel: MINI.duel, duelBonus: MINI.duelStreakBonus, memoryMax: MINI.memoryReward(0) } });
+  },
+  'POST /api/jeux/quiz': async (req, res) => {
+    const u = requireUser(req);
+    const body = await readJson(req);
+    const key = `${u.id}:quiz`, g = miniGames.get(key);
+    if (body.answer === undefined) return send(res, 200, { ...quizNew(u.id), ...miniStatus(u.id) });
+    if (!g) throw new HttpError(400, 'Pas de question en cours');
+    miniGames.delete(key);
+    const c = CARD.get(g.cardId), ok = body.answer === c.name;
+    const r = ok ? miniReward(u.id, MINI.quiz, 'quiz') : { gained: 0, ...miniStatus(u.id) };
+    if (ok) notify(u.id);
+    send(res, 200, { ok, answer: c.name, card: miniCard(c), ...r, max: MINI.dayMax });
+  },
+  'POST /api/jeux/duel': async (req, res) => {
+    const u = requireUser(req);
+    const body = await readJson(req);
+    const key = `${u.id}:duel`, g = miniGames.get(key);
+    if (body.pick === undefined) return send(res, 200, { ...duelNew(u.id), ...miniStatus(u.id) });
+    if (!g || ![0, 1].includes(body.pick)) throw new HttpError(400, 'Pas de duel en cours');
+    miniGames.delete(key);
+    const a = CARD.get(g.a), b = CARD.get(g.b), rarer = a.odds < b.odds ? 0 : 1, ok = body.pick === rarer;
+    const streak = ok ? g.streak + 1 : 0;
+    const r = ok ? miniReward(u.id, MINI.duel + (MINI.duelStreakBonus[streak] || 0), 'duel') : { gained: 0, ...miniStatus(u.id) };
+    if (ok) notify(u.id);
+    const oneIn = c => Math.max(1, Math.round(1 / c.odds));
+    send(res, 200, { ok, rarer, streak, lost: ok ? 0 : g.streak, cards: [a, b].map(c => ({ ...miniCard(c), oneIn: oneIn(c) })), ...r, max: MINI.dayMax,
+      next: ok ? duelNew(u.id, streak) : null });
+  },
+  'POST /api/jeux/memory': async (req, res) => {
+    const u = requireUser(req);
+    const body = await readJson(req);
+    const key = `${u.id}:memory`, g = miniGames.get(key);
+    if (body.flip === undefined) return send(res, 200, { ...memoryNew(u.id), ...miniStatus(u.id) });
+    const i = body.flip;
+    if (!g || g.done || !Number.isInteger(i) || i < 0 || i >= g.board.length) throw new HttpError(400, 'Pas de partie en cours');
+    if (g.found.has(i) || g.open === i) throw new HttpError(400, 'Carte déjà retournée');
+    const image = CARD.get(g.board[i]).image;
+    if (g.open === null) { g.open = i; return send(res, 200, { i, image, moves: g.moves }); }
+    const j = g.open, match = g.board[i] === g.board[j];
+    g.open = null; g.moves++;
+    if (match) { g.found.add(i); g.found.add(j); }
+    const out = { i, j, image, match, moves: g.moves };
+    if (g.found.size === g.board.length) {
+      g.done = true; miniGames.delete(key);
+      Object.assign(out, { done: true, ...miniReward(u.id, MINI.memoryReward(g.moves), 'memory'), max: MINI.dayMax });
+      notify(u.id);
+    }
+    send(res, 200, out);
+  },
   // --- Connexion Discord ---
   'GET /auth/discord': (req, res) => {
     if (!CLIENT_ID || !CLIENT_SECRET) return send(res, 500, 'Discord OAuth non configuré (DISCORD_CLIENT_ID / DISCORD_CLIENT_SECRET).');
@@ -1720,22 +1839,25 @@ const routes = {
     send(res, 200, { locks: q.locksOf.all(u.id).map(r => r.card_id) });
   },
 
-  // Revend tous les doubles (on garde toujours 1 exemplaire, et les cartes verrouillées ne bougent pas)
+  // Recycle les doubles (on garde toujours 1 exemplaire, et les cartes verrouillées ne bougent pas).
+  // body.classes : classes de rareté à recycler (toutes si absent) ; body.setId : une seule extension.
   'POST /api/sell-doubles': async (req, res) => {
     const u = requireUser(req);
     const body = await readJson(req);
+    const only = Array.isArray(body.classes) ? new Set(body.classes.filter(k => typeof k === 'string')) : null;
+    if (only && !only.size) throw new HttpError(400, 'Choisis au moins une rareté à recycler');
     const result = tx(() => {
       let sold = 0, gained = 0;
       const locked = new Set(q.locksOf.all(u.id).map(r => r.card_id));
       for (const row of q.ownedDoubles.all(u.id)) {
         const c = CARD.get(row.card_id);
-        if (!c || locked.has(c.id) || (body.setId && c.setId !== body.setId)) continue;
+        if (!c || locked.has(c.id) || (body.setId && c.setId !== body.setId) || (only && !only.has(c.cls))) continue;
         const extra = row.qty - 1;
         sold += extra;
         gained += extra * c.sell;
         q.setQty.run(1, u.id, row.card_id);
       }
-      if (gained > 0) changeCoins(u.id, gained, 'revente doubles', 'pp');
+      if (gained > 0) changeCoins(u.id, gained, 'recyclage doubles', 'pp');
       return { sold, gained, pokepieces: q.userById.get(u.id).pokepieces };
     });
     notify(u.id);

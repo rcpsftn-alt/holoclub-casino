@@ -949,3 +949,88 @@ a.avatar-btn { display: inline-flex; }
 .pod-card { width: 100%; }
 .pod-1 .pod-card { transform: translateY(-14px); }
 .pod-1 span { color: var(--gold); }
+
+/* ---------- Recyclage des doublons ---------- */
+.recycle-card { width: min(640px, 100%); border-radius: 24px; background: #15172a; border: 1px solid var(--line); box-shadow: 0 30px 80px #000c; overflow: hidden; }
+.rc-head { display: flex; align-items: center; justify-content: space-between; padding: 20px 22px; border-bottom: 1px solid var(--line); }
+.rc-head h2 { margin: 0; font-size: 22px; }
+.rc-x { width: 42px; height: 42px; border-radius: 50%; border: 1px solid var(--line); font-size: 16px; }
+.rc-x:hover { background: #fff1; }
+.rc-hint { margin: 14px 22px 0; color: var(--muted); }
+.rc-tiles { display: flex; flex-wrap: wrap; gap: 10px; padding: 14px 22px 8px; }
+.rc-tile { --c: var(--t-C); display: grid; gap: 4px; text-align: left; padding: 10px 14px; border-radius: 12px;
+  border: 1.5px solid var(--c); color: var(--c); background: color-mix(in srgb, var(--c) 12%, transparent); transition: transform .1s, opacity .15s; }
+.rc-tile:active { transform: scale(.97); }
+.rc-tile b { font-size: 15px; }
+.rc-num { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; color: var(--text); opacity: .8; }
+.rc-state { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+.rc-tile.kept { --c: #a3473f; background: transparent; border-color: #a3473f66; opacity: .75; }
+.rc-tile.kept .rc-num { opacity: .5; }
+.rc-tile.kept .rc-state { color: var(--muted); }
+.t-U { --c: var(--t-U); } .t-R { --c: var(--t-R); } .t-RH, .t-H1, .t-PIKA { --c: var(--t-H); }
+.t-UR, .t-IR, .t-SH { --c: var(--t-X); } .t-SIR, .t-HR, .t-RGB { --c: #ff8fd0; }
+.rc-actions { display: flex; justify-content: flex-end; gap: 10px; padding: 18px 22px 22px; }
+.rc-actions .btn { padding: 14px 22px; font-size: 15px; }
+.btn-recycle { background: #ee5a3c; color: #1a0d08; font-weight: 800; border-color: transparent; }
+.btn-recycle:disabled { opacity: .45; }
+@media (max-width: 560px) { .rc-actions { flex-direction: column-reverse; } .rc-tile { flex: 1 1 140px; } }
+
+/* ---------- Mini-jeux ---------- */
+.mg-cap { display: grid; gap: 6px; padding: 12px 14px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line); margin-bottom: 12px; }
+.mg-cap small { color: var(--muted); }
+.mg-bar { height: 8px; border-radius: 8px; background: #0006; overflow: hidden; }
+.mg-bar i { display: block; height: 100%; background: var(--holo); border-radius: 8px; transition: width .4s; }
+.mg-pick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.mg-tile { display: grid; gap: 4px; text-align: left; padding: 14px; border-radius: var(--radius); background: var(--panel); border: 1.5px solid var(--line); }
+.mg-tile.on { border-color: #b98cff; box-shadow: 0 0 0 3px #b98cff33; }
+.mg-tile small { color: var(--muted); line-height: 1.35; }
+.mg-emoji { font-size: 26px; }
+.mg-stage { margin-top: 16px; padding: 18px; border-radius: 20px; background: var(--bg2); border: 1px solid var(--line); min-height: 200px; }
+.mg-load { text-align: center; color: var(--muted); }
+.mg-msg { text-align: center; color: var(--muted); margin: 14px 0 0; display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; align-items: center; }
+.mg-msg b { color: var(--text); }
+.mg-msg .btn { margin-left: 6px; }
+@media (max-width: 760px) {
+  .mg-pick { gap: 8px; } .mg-tile { padding: 10px 6px; justify-items: center; text-align: center; } .mg-tile small { display: none; }
+  .mg-tile b { font-size: 13px; line-height: 1.2; } .mg-emoji { font-size: 22px; } .mg-stage { padding: 14px 10px; }
+}
+/* Barre d'onglets du bas : 6 ou 7 onglets doivent tenir sur un téléphone */
+@media (max-width: 799px) {
+  .tabbar { gap: 0; padding-left: 4px; padding-right: 4px; }
+  .tab { min-width: 0; padding: 6px 1px; font-size: 10px; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tab svg { width: 22px; height: 22px; flex: none; }
+}
+
+/* Quelle est cette carte ? : un gros plan de l'illustration, la carte entière une fois répondu */
+.quiz { display: grid; justify-items: center; gap: 14px; }
+.quiz-zoom { width: min(300px, 80vw); aspect-ratio: 1.4; border-radius: 16px; overflow: hidden; border: 2px solid var(--line); background: #000; transition: aspect-ratio .4s; }
+.quiz-zoom img { width: 100%; transform: scale(2.4); transform-origin: 50% 27%; filter: blur(1.2px) saturate(1.2); transition: transform .5s, filter .5s; }
+.quiz-zoom.reveal { aspect-ratio: .716; width: min(240px, 64vw); }
+.quiz-zoom.reveal img { transform: none; filter: none; }
+.quiz-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: min(460px, 100%); }
+.quiz-choices .btn { padding: 13px 10px; }
+.btn.good { background: #22b455; color: #fff; border-color: transparent; opacity: 1; }
+.btn.bad { background: #e0455a; color: #fff; border-color: transparent; opacity: 1; }
+
+/* La plus rare */
+.duel-q { text-align: center; font-weight: 800; font-size: 18px; margin: 0 0 14px; }
+.duel-streak { margin-left: 8px; font-size: 14px; color: var(--gold); }
+.duel-cards { display: flex; justify-content: center; align-items: center; gap: 14px; }
+.duel-vs { font-weight: 900; color: var(--muted); }
+.duel-card { display: grid; gap: 4px; justify-items: center; width: min(210px, 40vw); padding: 8px; border-radius: 16px; border: 2px solid transparent; transition: transform .15s; }
+.duel-card:not(:disabled):hover { transform: translateY(-4px); }
+.duel-card .card { width: 100%; }
+.duel-card small { color: var(--muted); font-size: 12px; }
+.duel-card.rarer { border-color: var(--gold); background: #ffd25e14; }
+.duel-card.commoner { opacity: .6; }
+.duel-odds { font-size: 13px; display: grid; gap: 2px; justify-items: center; }
+
+/* Memory */
+.mem-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; width: min(440px, 100%); margin: 12px auto 0; }
+.mem { aspect-ratio: .716; border-radius: 10px; overflow: hidden; background: linear-gradient(150deg, #1d2a5a, #2a1d50); border: 1.5px solid var(--line); display: grid; place-items: center; padding: 0; transition: transform .2s; }
+.mem:not(.up):hover { transform: scale(1.04); }
+.mem-back .logo-mark { width: 34px; height: 34px; opacity: .8; }
+.mem.up { background: #000; animation: mem-flip .25s ease; }
+.mem .card { width: 100%; height: 100%; }
+.mem.found { border-color: #22b455; box-shadow: 0 0 12px #22b45566; }
+@keyframes mem-flip { from { transform: rotateY(90deg); } }
