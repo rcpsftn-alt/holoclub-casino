@@ -1529,13 +1529,13 @@ const routes = {
     const u = requireUser(req);
     send(res, 200, bourseState(u.id));
   },
-  // Cartes proposées : recherche par nom, dans toutes les cartes ou seulement les miennes, les plus chères d'abord
+  // Cartes proposées : seulement celles du joueur, recherche par nom, les plus chères d'abord
   'GET /api/bourse/cartes': (req, res, url) => {
     const u = requireUser(req);
     const norm = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
     const text = norm((url.searchParams.get('q') || '').slice(0, 60)).trim();
-    const mine = url.searchParams.get('mine') === '1' ? new Set(q.ownedAll.all(u.id).filter(r => r.qty > 0).map(r => r.card_id)) : null;
-    const found = miniPool().filter(c => PRICES[c.id] >= BOURSE.minPrice && (!mine || mine.has(c.id)) && (!text || norm(c.name).includes(text)));
+    const mine = new Set(q.ownedAll.all(u.id).filter(r => r.qty > 0).map(r => r.card_id));
+    const found = miniPool().filter(c => PRICES[c.id] >= BOURSE.minPrice && mine.has(c.id) && (!text || norm(c.name).includes(text)));
     found.sort((a, b) => PRICES[b.id] - PRICES[a.id]);
     send(res, 200, { total: found.length, cards: found.slice(0, 60).map(c => ({ id: c.id, name: c.name, image: c.image, setName: SET.get(c.setId)?.name, price: PRICES[c.id] })) });
   },
@@ -1549,6 +1549,7 @@ const routes = {
       if (!c || !(PRICES[id] >= BOURSE.minPrice)) throw new HttpError(400, `Choisis des cartes d'au moins ${BOURSE.minPrice} €`);
     }
     tx(() => {
+      if (cards.some(id => !(q.ownedOne.get(u.id, id)?.qty > 0))) throw new HttpError(400, 'Choisis seulement des cartes de ton classeur');
       if (qBourse.open.get(u.id)) throw new HttpError(400, 'Tu as déjà un trio en cours');
       qBourse.insert.run(u.id, JSON.stringify(cards.map(id => ({ id, start: PRICES[id] }))), Date.now(), Date.now() + BOURSE.days * 86_400_000);
     });

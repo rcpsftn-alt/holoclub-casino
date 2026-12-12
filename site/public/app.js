@@ -948,7 +948,7 @@ const GAMES = [
   ['quiz', '🔎', 'Quelle est cette carte ?', 'Un bout d’illustration, quatre noms : trouve le bon.'],
   ['duel', '💶', 'La plus chère', 'Deux cartes : laquelle vaut le plus sur le marché (Cardmarket) ?'],
   ['memory', '🧠', 'Memory', 'Retrouve les 8 paires en le moins de coups possible.'],
-  ['bourse', '📈', 'La Bourse', 'Choisis 3 cartes : si leur prix monte en 3 jours, tu gagnes.'],
+  ['bourse', '📈', 'La Bourse', 'Choisis 3 de tes cartes : si leur prix monte en 3 jours, tu gagnes.'],
 ];
 async function viewGames() {
   const v = $('#view');
@@ -988,7 +988,7 @@ async function gameBourse() {
   if (state.game !== 'bourse' || !stage()) return;
   const R = d.rules, pp = coinIcon('pokepieces', true);
   const rules = `<details class="bo-rules"><summary>Comment ça marche ?</summary><ul>
-    <li>C'est gratuit et tu ne peux rien perdre. Un seul trio à la fois.</li>
+    <li>Tu choisis 3 cartes de ton classeur. Elles y restent : c'est gratuit et tu ne peux rien perdre. Un seul trio à la fois.</li>
     <li>Au bout de ${R.days} jours, on regarde la hausse moyenne de tes 3 cartes : <b>${R.perPct} ${pp} par %</b>.</li>
     <li>Les 3 cartes montent : <b>+${R.allUpBonus} ${pp}</b> de bonus. Gain maximum : ${fmt(R.max)} ${pp}.</li>
     <li>Une carte compte au plus pour +${R.cardMaxPct} % ou -${R.cardMaxPct} %.</li>
@@ -1001,11 +1001,10 @@ async function gameBourse() {
     return;
   }
   state.trio ||= [];
-  stage().innerHTML = `<div class="bourse"><p class="duel-q">Quelles cartes vont monter ?</p>
+  stage().innerHTML = `<div class="bourse"><p class="duel-q">Lesquelles de tes cartes vont monter ?</p>
     <div class="bo-slots" id="bo-slots"></div>
     <button class="btn btn-holo bo-go" id="bo-go"></button>
-    <div class="bo-tools"><input id="bo-q" type="search" placeholder="Chercher une carte…" aria-label="Chercher une carte">
-      <label><input type="checkbox" id="bo-mine"> Mes cartes</label></div>
+    <div class="bo-tools"><input id="bo-q" type="search" placeholder="Chercher dans mes cartes…" aria-label="Chercher dans mes cartes"></div>
     <p class="small" id="bo-count"></p><div class="bo-list" id="bo-list"></div>${rules}${last}</div>`;
   const root = stage().firstElementChild, $$ = sel => root.querySelector(sel);
   let shown = [], ask_ = 0, timer;
@@ -1021,10 +1020,10 @@ async function gameBourse() {
   const search = async () => {
     const n = ++ask_;
     try {
-      const r = await api(`/api/bourse/cartes?q=${encodeURIComponent($$('#bo-q').value)}&mine=${$$('#bo-mine').checked ? 1 : 0}`);
+      const r = await api(`/api/bourse/cartes?q=${encodeURIComponent($$('#bo-q').value)}`);
       if (n !== ask_) return; // une recherche plus récente est partie
       shown = r.cards;
-      $$('#bo-count').textContent = r.total > shown.length ? `${fmt(r.total)} cartes, les ${shown.length} plus chères affichées` : r.total ? `${fmt(r.total)} carte${r.total > 1 ? 's' : ''}` : 'Aucune carte trouvée';
+      $$('#bo-count').textContent = r.total > shown.length ? `${fmt(r.total)} cartes, les ${shown.length} plus chères affichées` : r.total ? `${fmt(r.total)} carte${r.total > 1 ? 's' : ''}` : $$('#bo-q').value.trim() ? 'Aucune carte trouvée' : `Il te faut au moins 3 cartes à ${R.minPrice} € ou plus dans ton classeur : ouvre des boosters !`;
       $$('#bo-list').innerHTML = shown.map(c => `<button class="bo-pick" data-add="${esc(c.id)}">
         <div class="card"><img src="${esc(c.image)}/low.webp" alt="" loading="lazy" draggable="false"></div>
         <b>${esc(c.name)}</b><small>${esc(c.setName || '')}</small><span class="worth">${euro(c.price)}</span></button>`).join('');
@@ -1032,7 +1031,6 @@ async function gameBourse() {
     } catch (err) { toast(err.message, true); }
   };
   $$('#bo-q').oninput = () => { clearTimeout(timer); timer = setTimeout(search, 250); };
-  $$('#bo-mine').onchange = search;
   root.onclick = async e => {
     const add = e.target.closest('[data-add]'), drop = e.target.closest('[data-drop]');
     const id = add?.dataset.add || drop?.dataset.drop;

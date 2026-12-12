@@ -18,7 +18,7 @@ Réponds en français.
   - Événements lancés depuis l'Admin (`events`) : Week-end holo (1 booster sur 3 a une holo en plus) et Promo (-30 %, jamais moins). MP Discord du bot pour les échanges et enchères (coupables dans le profil).
   - Recyclage des doublons (`POST /api/sell-doubles` avec `classes`) : fenêtre par rareté, gros hits gardés par défaut (choix retenu dans localStorage).
   - Mini-jeux gratuits (onglet Jeux, `/api/jeux/*`) : « Quelle est cette carte ? », « La plus chère » (prix Cardmarket tendance en €, `prices.js` → `data/prix.json`, rafraîchi seul chaque nuit à partir de 3 h, `npm run prix` à la main), Memory. Parties en mémoire côté serveur, gains plafonnés à `MINI.dayMax` Poképièces par jour (ledger `minijeu:*`).
-  - La Bourse (onglet Jeux, `/api/bourse`, table `bourse`, réglages `BOURSE` dans server.js) : 3 cartes choisies, gain selon l'évolution de leur prix en 3 jours, gratuit et sans perte, hors plafond des mini-jeux, résultat en MP Discord.
+  - La Bourse (onglet Jeux, `/api/bourse`, table `bourse`, réglages `BOURSE` dans server.js) : 3 cartes choisies parmi celles du joueur, gain selon l'évolution de leur prix en 3 jours, gratuit et sans perte, hors plafond des mini-jeux, résultat en MP Discord.
   - `public/` : front en JS natif (app.js, style.css), mobile d'abord, PWA.
   - `scripts/demo-cards.js` fait un faux catalogue sans images.
 - `bot/` : discord.js v14. Ne stocke rien : appelle `/api/bot/*` du site avec `Authorization: Bearer BOT_SECRET`.
