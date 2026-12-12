@@ -980,7 +980,7 @@ a.avatar-btn { display: inline-flex; }
 .mg-cap small { color: var(--muted); }
 .mg-bar { height: 8px; border-radius: 8px; background: #0006; overflow: hidden; }
 .mg-bar i { display: block; height: 100%; background: var(--holo); border-radius: 8px; transition: width .4s; }
-.mg-pick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.mg-pick { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .mg-tile { display: grid; gap: 4px; text-align: left; padding: 14px; border-radius: var(--radius); background: var(--panel); border: 1.5px solid var(--line); }
 .mg-tile.on { border-color: #b98cff; box-shadow: 0 0 0 3px #b98cff33; }
 .mg-tile small { color: var(--muted); line-height: 1.35; }
@@ -991,7 +991,7 @@ a.avatar-btn { display: inline-flex; }
 .mg-msg b { color: var(--text); }
 .mg-msg .btn { margin-left: 6px; }
 @media (max-width: 760px) {
-  .mg-pick { gap: 8px; } .mg-tile { padding: 10px 6px; justify-items: center; text-align: center; } .mg-tile small { display: none; }
+  .mg-pick { gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); } .mg-tile { padding: 10px 6px; justify-items: center; text-align: center; } .mg-tile small { display: none; }
   .mg-tile b { font-size: 13px; line-height: 1.2; } .mg-emoji { font-size: 22px; } .mg-stage { padding: 14px 10px; }
 }
 /* Barre d'onglets du bas : 6 ou 7 onglets doivent tenir sur un téléphone */
@@ -1042,3 +1042,24 @@ a.avatar-btn { display: inline-flex; }
 .multi-head b.worth { display: inline; font-size: inherit; }
 .worth { color: var(--gold); }
 .zoom-price { margin: 6px 0; font-size: 17px; } .zoom-price b { color: var(--gold); } .zoom-price small { color: var(--muted); font-size: 12px; }
+
+/* La Bourse */
+.pct { color: var(--muted); white-space: nowrap; } .pct.up, .mg-msg .pct.up { color: #5fd39a; } .pct.down, .mg-msg .pct.down { color: #ff7a8a; }
+.bo-trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; max-width: 560px; margin: 0 auto; }
+.bo-card { display: grid; gap: 4px; justify-items: center; align-content: start; text-align: center; font-size: 14px; }
+.bo-card .card, .bo-pick .card { width: 100%; }
+.bo-card small, .bo-pick small { color: var(--muted); font-size: 12px; }
+.bo-slots { display: flex; justify-content: center; gap: 10px; }
+.bo-slot { position: relative; width: 76px; aspect-ratio: 63 / 88; border-radius: 8px; border: 2px dashed var(--line); display: grid; place-items: center; color: var(--muted); font-weight: 800; padding: 0; overflow: hidden; }
+.bo-slot.full { border: 2px solid var(--gold); } .bo-slot img { width: 100%; height: 100%; object-fit: cover; }
+.bo-slot span { position: absolute; top: 3px; right: 3px; width: 22px; height: 22px; border-radius: 50%; background: #000c; color: #fff; display: grid; place-items: center; font-size: 12px; }
+.bo-go { display: block; margin: 14px auto; }
+.bo-tools { display: flex; gap: 12px; align-items: center; }
+.bo-tools input[type=search] { flex: 1; min-width: 0; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+.bo-tools label { display: flex; gap: 6px; align-items: center; white-space: nowrap; font-size: 14px; }
+.bo-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; max-height: 480px; overflow-y: auto; padding: 4px; }
+.bo-pick { display: grid; gap: 2px; align-content: start; text-align: center; padding: 6px; border-radius: 12px; border: 2px solid transparent; font-size: 13px; }
+.bo-pick.on { border-color: var(--gold); background: #ffd25e14; } .bo-pick .worth { font-weight: 800; }
+.bo-rules { margin-top: 18px; color: var(--muted); font-size: 14px; } .bo-rules summary { cursor: pointer; font-weight: 700; } .bo-rules li { margin: 6px 0; } .bo-rules b { color: var(--text); }
+.bo-h { margin: 18px 0 8px; font-size: 16px; }
+.bo-last { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 14px; } .bo-last > b { white-space: nowrap; }

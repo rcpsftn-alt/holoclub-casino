@@ -46,6 +46,8 @@ export async function fetchPrices(cards, { limit = 6, onProgress } = {}) {
         || (c.lang ? null : await get(`${API}/en/cards/${encodeURIComponent(c.id)}`));
       const p = pickPrice(d?.pricing?.cardmarket);
       if (p) prices[c.id] = p;
+      // TCGdex en panne : on arrête tout de suite au lieu d'insister sur 17 000 cartes
+      if (done >= 300 && !Object.keys(prices).length) throw new Error('aucun prix reçu, TCGdex est peut-être en panne');
       if (++done % 500 === 0) onProgress?.(done, todo.length);
     }
   };

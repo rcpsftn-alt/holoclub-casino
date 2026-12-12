@@ -1369,24 +1369,105 @@ const MINI = {
   memoryPairs: 8,
   memoryReward: moves => Math.max(10, 70 - 4 * Math.max(0, moves - 8)), // 8 coups = parfait
 };
-// Prix Cardmarket des cartes (data/prix.json), rafraîchis en arrière-plan une fois par semaine
+// Prix Cardmarket des cartes (data/prix.json), rafraîchis en arrière-plan chaque nuit à partir de 3 h
+// (TCGdex publie les siens vers 1 h). Un prix non reçu garde sa valeur de la veille.
 const PRICES_FILE = path.join(ROOT, 'data', 'prix.json');
-let PRICES = loadPrices(PRICES_FILE)?.prices || {};
+let { prices: PRICES = {}, updatedAt: pricesAt = 0 } = loadPrices(PRICES_FILE) || {};
+pricesAt = Date.parse(pricesAt) || 0;
 let pricesBusy = false;
 async function refreshPrices() {
-  const age = Date.now() - Date.parse(loadPrices(PRICES_FILE)?.updatedAt || 0);
-  if (pricesBusy || age < 7 * 86_400_000) return;
+  const today3h = parisMidnight(dayKey()) + 3 * 3600_000;
+  const due = Date.now() >= today3h ? today3h : today3h - 86_400_000;
+  if (pricesBusy || pricesAt >= due) return;
   pricesBusy = true;
   try {
     const cards = [...CARD.values()].map(c => ({ id: c.id, lang: c.lang, serie: SET.get(c.setId)?.serie }));
     const prices = await fetchPrices(cards, { limit: 4 });
-    if (Object.keys(prices).length > 1000) { savePrices(PRICES_FILE, prices); PRICES = prices; console.log(`Prix Cardmarket mis à jour : ${Object.keys(prices).length} cartes`); }
+    const n = Object.keys(prices).length;
+    if (n > 1000) {
+      PRICES = { ...PRICES, ...prices };
+      savePrices(PRICES_FILE, PRICES);
+      pricesAt = Date.now();
+      console.log(`Prix Cardmarket mis à jour : ${n} cartes`);
+    }
   } catch (e) { console.warn('Prix Cardmarket :', e.message); }
   pricesBusy = false;
 }
 setTimeout(refreshPrices, 60_000).unref();
-setInterval(refreshPrices, 6 * 3600_000).unref();
+setInterval(refreshPrices, 30 * 60_000).unref();
 const euro = n => n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+
+// ---------- La Bourse : 3 cartes choisies, gain selon l'évolution de leur prix en 3 jours ----------
+// Gratuit et sans perte possible. Mesuré du 9 au 12/12/2026 : 3 cartes au hasard rapportent environ 100 Poképièces.
+const BOURSE = {
+  days: 3,
+  minPrice: 2,      // en euros : en dessous, quelques centimes font des pourcentages énormes
+  perPct: 40,       // Poképièces par % de hausse moyenne
+  cardMaxPct: 50,   // une carte compte au plus pour +50 % ou -50 % (certains prix sautent de 1 000 %)
+  allUpBonus: 100,  // si les 3 cartes montent
+  max: 1500,        // gain maximum, bonus compris
+};
+db.exec(`
+  CREATE TABLE IF NOT EXISTS bourse (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    cards TEXT NOT NULL,            -- [{ id, start, end? }] prix en euros
+    status TEXT NOT NULL DEFAULT 'open',
+    gain INTEGER,
+    created_at INTEGER NOT NULL,
+    ends_at INTEGER NOT NULL,
+    closed_at INTEGER
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS bourse_open ON bourse(user_id) WHERE status = 'open';
+`);
+const qBourse = {
+  insert: db.prepare('INSERT INTO bourse (user_id, cards, created_at, ends_at) VALUES (?, ?, ?, ?)'),
+  open: db.prepare("SELECT * FROM bourse WHERE user_id = ? AND status = 'open'"),
+  last: db.prepare("SELECT * FROM bourse WHERE user_id = ? AND status = 'done' ORDER BY closed_at DESC LIMIT 5"),
+  due: db.prepare("SELECT id FROM bourse WHERE status = 'open' AND ends_at <= ?"),
+  byId: db.prepare('SELECT * FROM bourse WHERE id = ?'),
+  close: db.prepare("UPDATE bourse SET status = 'done', cards = ?, gain = ?, closed_at = ? WHERE id = ? AND status = 'open'"),
+};
+const bourseFresh = () => Date.now() - pricesAt < 36 * 3600_000; // pas de départ ni d'arrivée sur des prix périmés
+// Évolution et gain d'un trio, avec les prix d'arrivée notés, ou ceux du jour s'il est en cours
+function bourseResult(cards) {
+  const rows = cards.map(c => {
+    const now = c.end ?? PRICES[c.id] ?? c.start;
+    return { id: c.id, start: c.start, now, pct: Math.round((now / c.start - 1) * 1000) / 10 };
+  });
+  const clamp = p => Math.max(-BOURSE.cardMaxPct, Math.min(BOURSE.cardMaxPct, p));
+  const avg = rows.reduce((s, r) => s + clamp(r.pct), 0) / rows.length;
+  const allUp = rows.every(r => r.pct > 0);
+  const gain = Math.min(BOURSE.max, Math.max(0, Math.round(avg * BOURSE.perPct)) + (allUp ? BOURSE.allUpBonus : 0));
+  return { rows, avg: Math.round(avg * 10) / 10, allUp, gain };
+}
+function bourseView(b) {
+  const r = bourseResult(JSON.parse(b.cards));
+  return { id: b.id, status: b.status, avg: r.avg, allUp: r.allUp, gain: b.gain ?? r.gain, endsIn: Math.max(0, b.ends_at - Date.now()), closedAt: b.closed_at,
+    cards: r.rows.map(x => { const c = CARD.get(x.id); return { name: c?.name || x.id, image: c?.image, setName: SET.get(c?.setId)?.name, ...x }; }) };
+}
+const bourseState = userId => {
+  const b = qBourse.open.get(userId);
+  return { rules: BOURSE, ready: bourseFresh(), open: b ? bourseView(b) : null, last: qBourse.last.all(userId).map(bourseView) };
+};
+function settleBourse() {
+  if (!bourseFresh()) return; // on attend les prix du jour
+  for (const { id } of qBourse.due.all(Date.now())) {
+    try {
+      const done = tx(() => {
+        const b = qBourse.byId.get(id), r = bourseResult(JSON.parse(b.cards));
+        if (!qBourse.close.run(JSON.stringify(r.rows.map(x => ({ id: x.id, start: x.start, end: x.now }))), r.gain, Date.now(), id).changes) return null;
+        if (r.gain > 0) changeCoins(b.user_id, r.gain, `bourse:${id}`, 'pp');
+        return { userId: b.user_id, ...r };
+      });
+      if (!done) continue;
+      notify(done.userId);
+      const pct = n => `${n > 0 ? '+' : ''}${n.toLocaleString('fr-FR')} %`;
+      dmUser(done.userId, `📈 Ton trio de la Bourse est terminé : ${done.rows.map(x => `${CARD.get(x.id)?.name || x.id} ${pct(x.pct)}`).join(', ')}. ${done.gain ? `Tu gagnes **${done.gain.toLocaleString('fr-FR')} Poképièces** !` : 'Pas de gain cette fois, et rien de perdu.'}`);
+    } catch (e) { console.warn(`Bourse ${id} :`, e.message); }
+  }
+}
+setInterval(settleBourse, 60_000).unref();
 
 const miniGames = new Map(); // `${userId}:${jeu}` -> partie en cours
 const miniPool = () => [...CARD.values()].filter(c => c.image && !c.noImage);
@@ -1444,6 +1525,35 @@ function memoryNew(userId) {
 const routes = {
 
   // ----- Mini-jeux -----
+  'GET /api/bourse': (req, res) => {
+    const u = requireUser(req);
+    send(res, 200, bourseState(u.id));
+  },
+  // Cartes proposées : recherche par nom, dans toutes les cartes ou seulement les miennes, les plus chères d'abord
+  'GET /api/bourse/cartes': (req, res, url) => {
+    const u = requireUser(req);
+    const norm = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const text = norm((url.searchParams.get('q') || '').slice(0, 60)).trim();
+    const mine = url.searchParams.get('mine') === '1' ? new Set(q.ownedAll.all(u.id).filter(r => r.qty > 0).map(r => r.card_id)) : null;
+    const found = miniPool().filter(c => PRICES[c.id] >= BOURSE.minPrice && (!mine || mine.has(c.id)) && (!text || norm(c.name).includes(text)));
+    found.sort((a, b) => PRICES[b.id] - PRICES[a.id]);
+    send(res, 200, { total: found.length, cards: found.slice(0, 60).map(c => ({ id: c.id, name: c.name, image: c.image, setName: SET.get(c.setId)?.name, price: PRICES[c.id] })) });
+  },
+  'POST /api/bourse': async (req, res) => {
+    const u = requireUser(req);
+    const { cards } = await readJson(req);
+    if (!Array.isArray(cards) || cards.length !== 3 || new Set(cards).size !== 3) throw new HttpError(400, 'Choisis 3 cartes différentes');
+    if (!bourseFresh()) throw new HttpError(503, 'Les prix du jour arrivent, réessaie dans quelques minutes');
+    for (const id of cards) {
+      const c = typeof id === 'string' && CARD.get(id);
+      if (!c || !(PRICES[id] >= BOURSE.minPrice)) throw new HttpError(400, `Choisis des cartes d'au moins ${BOURSE.minPrice} €`);
+    }
+    tx(() => {
+      if (qBourse.open.get(u.id)) throw new HttpError(400, 'Tu as déjà un trio en cours');
+      qBourse.insert.run(u.id, JSON.stringify(cards.map(id => ({ id, start: PRICES[id] }))), Date.now(), Date.now() + BOURSE.days * 86_400_000);
+    });
+    send(res, 200, bourseState(u.id));
+  },
   'GET /api/jeux': (req, res) => {
     const u = requireUser(req);
     send(res, 200, { ...miniStatus(u.id), rewards: { quiz: MINI.quiz, duel: MINI.duel, duelBonus: MINI.duelStreakBonus, memoryMax: MINI.memoryReward(0) } });

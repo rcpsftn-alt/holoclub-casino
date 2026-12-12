@@ -948,6 +948,7 @@ const GAMES = [
   ['quiz', '🔎', 'Quelle est cette carte ?', 'Un bout d’illustration, quatre noms : trouve le bon.'],
   ['duel', '💶', 'La plus chère', 'Deux cartes : laquelle vaut le plus sur le marché (Cardmarket) ?'],
   ['memory', '🧠', 'Memory', 'Retrouve les 8 paires en le moins de coups possible.'],
+  ['bourse', '📈', 'La Bourse', 'Choisis 3 cartes : si leur prix monte en 3 jours, tu gagnes.'],
 ];
 async function viewGames() {
   const v = $('#view');
@@ -958,7 +959,7 @@ async function viewGames() {
     <section class="mg-stage" id="mg-stage"><p class="small mg-load">Chargement…</p></section>`;
   try { state.mini = await api('/api/jeux'); } catch (err) { return toast(err.message, true); }
   drawCap();
-  ({ quiz: gameQuiz, duel: gameDuel, memory: gameMemory })[state.game]();
+  ({ quiz: gameQuiz, duel: gameDuel, memory: gameMemory, bourse: gameBourse })[state.game]();
 }
 function drawCap(r) {
   if (r) Object.assign(state.mini, { earned: r.earned, max: r.max ?? state.mini.max });
@@ -971,6 +972,89 @@ function drawCap(r) {
 }
 const stage = () => $('#mg-stage');
 const gainTxt = r => r.gained ? `+${fmt(r.gained)} ${coinIcon('pokepieces', true)}` : (r.earned >= r.max ? 'plafond du jour atteint' : '');
+
+// La Bourse : 3 cartes, gain selon l'évolution de leur prix Cardmarket
+const pctTxt = n => `<b class="pct ${n > 0 ? 'up' : n < 0 ? 'down' : ''}">${n > 0 ? '▲ +' : n < 0 ? '▼ ' : ''}${n.toLocaleString('fr-FR')} %</b>`;
+const leftTxt = ms => {
+  const h = Math.ceil(ms / 3600_000);
+  return h <= 0 ? 'résultat dans quelques minutes' : h < 24 ? `résultat dans ${h} h` : `résultat dans ${Math.floor(h / 24)} j${h % 24 ? ` ${h % 24} h` : ''}`;
+};
+const trioHTML = t => `<div class="bo-trio">${t.cards.map(c => `<div class="bo-card">
+    <div class="card">${c.image ? `<img src="${esc(c.image)}/low.webp" alt="${esc(c.name)}" draggable="false">` : ''}</div>
+    <b>${esc(c.name)}</b><small>${euro(c.start)} → ${euro(c.now)}</small>${pctTxt(c.pct)}</div>`).join('')}</div>`;
+async function gameBourse() {
+  let d;
+  try { d = await api('/api/bourse'); } catch (err) { return toast(err.message, true); }
+  if (state.game !== 'bourse' || !stage()) return;
+  const R = d.rules, pp = coinIcon('pokepieces', true);
+  const rules = `<details class="bo-rules"><summary>Comment ça marche ?</summary><ul>
+    <li>C'est gratuit et tu ne peux rien perdre. Un seul trio à la fois.</li>
+    <li>Au bout de ${R.days} jours, on regarde la hausse moyenne de tes 3 cartes : <b>${R.perPct} ${pp} par %</b>.</li>
+    <li>Les 3 cartes montent : <b>+${R.allUpBonus} ${pp}</b> de bonus. Gain maximum : ${fmt(R.max)} ${pp}.</li>
+    <li>Une carte compte au plus pour +${R.cardMaxPct} % ou -${R.cardMaxPct} %.</li>
+    <li>Prix Cardmarket (tendance), mis à jour chaque nuit. Cartes d'au moins ${R.minPrice} €. Ces gains ne comptent pas dans le plafond du jour.</li></ul></details>`;
+  const last = d.last.length ? `<h3 class="bo-h">Mes derniers trios</h3>${d.last.map(t => `<div class="bo-last">
+    <span>${t.cards.map(c => `${esc(c.name)} ${pctTxt(c.pct)}`).join(' · ')}</span><b>${t.gain ? `+${fmt(t.gain)} ${pp}` : 'Pas de gain'}</b></div>`).join('')}` : '';
+  if (d.open) {
+    stage().innerHTML = `<div class="bourse"><p class="duel-q">Ton trio · ${leftTxt(d.open.endsIn)}</p>${trioHTML(d.open)}
+      <p class="mg-msg">Moyenne ${pctTxt(d.open.avg)} · gain pour l'instant : <b>${fmt(d.open.gain)} ${pp}</b></p>${rules}${last}</div>`;
+    return;
+  }
+  state.trio ||= [];
+  stage().innerHTML = `<div class="bourse"><p class="duel-q">Quelles cartes vont monter ?</p>
+    <div class="bo-slots" id="bo-slots"></div>
+    <button class="btn btn-holo bo-go" id="bo-go"></button>
+    <div class="bo-tools"><input id="bo-q" type="search" placeholder="Chercher une carte…" aria-label="Chercher une carte">
+      <label><input type="checkbox" id="bo-mine"> Mes cartes</label></div>
+    <p class="small" id="bo-count"></p><div class="bo-list" id="bo-list"></div>${rules}${last}</div>`;
+  const root = stage().firstElementChild, $$ = sel => root.querySelector(sel);
+  let shown = [], ask_ = 0, timer;
+  const slots = () => {
+    $$('#bo-slots').innerHTML = [0, 1, 2].map(i => { const c = state.trio[i]; return c
+      ? `<button class="bo-slot full" data-drop="${esc(c.id)}" aria-label="Retirer ${esc(c.name)}"><img src="${esc(c.image)}/low.webp" alt=""><span>✕</span></button>`
+      : `<div class="bo-slot">${i + 1}</div>`; }).join('');
+    const left = 3 - state.trio.length, go = $$('#bo-go');
+    go.disabled = left > 0 || !d.ready;
+    go.textContent = !d.ready ? 'Les prix du jour arrivent…' : left ? `Encore ${left} carte${left > 1 ? 's' : ''} à choisir` : `Valider mon trio pour ${R.days} jours`;
+    root.querySelectorAll('[data-add]').forEach(b => b.classList.toggle('on', state.trio.some(c => c.id === b.dataset.add)));
+  };
+  const search = async () => {
+    const n = ++ask_;
+    try {
+      const r = await api(`/api/bourse/cartes?q=${encodeURIComponent($$('#bo-q').value)}&mine=${$$('#bo-mine').checked ? 1 : 0}`);
+      if (n !== ask_) return; // une recherche plus récente est partie
+      shown = r.cards;
+      $$('#bo-count').textContent = r.total > shown.length ? `${fmt(r.total)} cartes, les ${shown.length} plus chères affichées` : r.total ? `${fmt(r.total)} carte${r.total > 1 ? 's' : ''}` : 'Aucune carte trouvée';
+      $$('#bo-list').innerHTML = shown.map(c => `<button class="bo-pick" data-add="${esc(c.id)}">
+        <div class="card"><img src="${esc(c.image)}/low.webp" alt="" loading="lazy" draggable="false"></div>
+        <b>${esc(c.name)}</b><small>${esc(c.setName || '')}</small><span class="worth">${euro(c.price)}</span></button>`).join('');
+      slots();
+    } catch (err) { toast(err.message, true); }
+  };
+  $$('#bo-q').oninput = () => { clearTimeout(timer); timer = setTimeout(search, 250); };
+  $$('#bo-mine').onchange = search;
+  root.onclick = async e => {
+    const add = e.target.closest('[data-add]'), drop = e.target.closest('[data-drop]');
+    const id = add?.dataset.add || drop?.dataset.drop;
+    if (id) {
+      if (state.trio.some(c => c.id === id)) state.trio = state.trio.filter(c => c.id !== id);
+      else if (state.trio.length === 3) return toast('Tu as déjà 3 cartes : retires-en une', true);
+      else state.trio.push(shown.find(c => c.id === id));
+      return slots();
+    }
+    if (e.target.closest('#bo-go')) {
+      $$('#bo-go').disabled = true;
+      try {
+        await api('/api/bourse', { cards: state.trio.map(c => c.id) });
+        state.trio = [];
+        toast('📈 Trio validé !');
+        gameBourse();
+      } catch (err) { toast(err.message, true); slots(); }
+    }
+  };
+  slots();
+  search();
+}
 
 async function gameQuiz() {
   let g;
@@ -1970,7 +2054,7 @@ document.addEventListener('click', async e => {
     state.game = el.dataset.k;
     document.querySelectorAll('.mg-tile').forEach(t => t.classList.toggle('on', t.dataset.k === state.game));
     stage().innerHTML = '<p class="small mg-load">Chargement…</p>';
-    return ({ quiz: gameQuiz, duel: gameDuel, memory: gameMemory })[state.game]();
+    return ({ quiz: gameQuiz, duel: gameDuel, memory: gameMemory, bourse: gameBourse })[state.game]();
   }
   if (a === 'daily') {
     try {
